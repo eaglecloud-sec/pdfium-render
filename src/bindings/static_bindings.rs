@@ -4839,6 +4839,26 @@ impl PdfiumLibraryBindings for StaticPdfiumBindings {
         crate::bindgen::FPDFImageObj_GetRenderedBitmap(document, page, image_object)
     }
 
+    #[cfg(all(feature = "pdfium_eagle_mask", not(target_arch = "wasm32")))]
+    #[inline]
+    #[allow(non_snake_case)]
+    unsafe fn FPDFImageObj_GetBoundedSoftMaskBitmap(
+        &self,
+        document: FPDF_DOCUMENT,
+        page: FPDF_PAGE,
+        image_object: FPDF_PAGEOBJECT,
+        max_side: u32,
+        max_working_bytes: u64,
+    ) -> FPDF_BITMAP {
+        crate::bindgen::FPDFImageObj_GetBoundedSoftMaskBitmap(
+            document,
+            page,
+            image_object,
+            max_side,
+            max_working_bytes,
+        )
+    }
+
     #[inline]
     #[allow(non_snake_case)]
     unsafe fn FPDFImageObj_GetImageDataDecoded(

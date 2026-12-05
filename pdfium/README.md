@@ -15,6 +15,19 @@ The build is pinned to:
 Both compressed input and decoded output are bounded by the caller's
 `max_size`, with a hard upper limit of 1 MiB.
 
+`eagle_bounded_soft_mask.patch` adds `FPDFImageObj_GetBoundedSoftMaskBitmap()`.
+The Rust feature `pdfium_eagle_mask` exposes
+`PdfPageImageObject::get_bounded_soft_mask_bitmap()` on native targets.
+It renders an image with an explicit grayscale soft mask once, at its displayed
+size. Each edge of the source image, mask and output must fit `max_side`
+(PDFium supports up to 131071). The working estimate charges both encoded
+streams plus 16 bytes per pixel across all three images before decoding.
+
+The extension accepts device-color raw and single Flate streams. Flate
+predictors must describe the image's own scanlines. Other encodings, clip paths
+and transfer functions are skipped. Unsupported images, exceeded limits and
+missing exports in older dynamic libraries yield `None`.
+
 ## Build and release
 
 Native artifacts are built from the private `scanlib-client` repository so

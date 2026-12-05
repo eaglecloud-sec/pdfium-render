@@ -278,6 +278,40 @@ impl<'a> PdfPageImageObject<'a> {
         }))
     }
 
+    /// Renders an image with an explicit grayscale soft mask at its displayed size.
+    /// Each edge of the source image, mask and output must fit `max_side`.
+    /// `max_working_bytes` covers both encoded streams plus an estimate of 16 bytes
+    /// per pixel for each of the three images. Raw and single Flate streams are supported.
+    /// Returns `None` when the image is unsupported, exceeds either limit, cannot
+    /// be rendered, or the loaded PDFium library lacks the Eagle extension.
+    #[cfg(all(feature = "pdfium_eagle_mask", not(target_arch = "wasm32")))]
+    pub fn get_bounded_soft_mask_bitmap(
+        &self,
+        document: &PdfDocument,
+        max_side: u32,
+        max_working_bytes: u64,
+    ) -> Option<PdfBitmap<'_>> {
+        let page = match self.ownership() {
+            PdfPageObjectOwnership::Page(owner) => owner.page_handle(),
+            PdfPageObjectOwnership::AttachedAnnotation(owner) => owner.page_handle(),
+            _ => std::ptr::null_mut(),
+        };
+        let handle = unsafe {
+            self.bindings().FPDFImageObj_GetBoundedSoftMaskBitmap(
+                document.handle(),
+                page,
+                self.object_handle(),
+                max_side,
+                max_working_bytes,
+            )
+        };
+        if handle.is_null() {
+            None
+        } else {
+            Some(PdfBitmap::from_pdfium(handle))
+        }
+    }
+
     /// Returns a new [DynamicImage] created from the bitmap buffer backing
     /// this [PdfPageImageObject], ignoring any image filters, image mask, or object
     /// transforms applied to this page object.
