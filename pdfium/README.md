@@ -20,8 +20,13 @@ The Rust feature `pdfium_eagle_mask` exposes
 `PdfPageImageObject::get_bounded_soft_mask_bitmap()` on native targets.
 It renders an image with an explicit grayscale soft mask once, at its displayed
 size. Each edge of the source image, mask and output must fit `max_side`
-(PDFium supports up to 131071). The working estimate charges both encoded
-streams plus 16 bytes per pixel across all three images before decoding.
+(PDFium supports up to 131071). Before decoding, the estimate charges both
+encoded streams plus 16 bytes per pixel for the output and two resampling
+rectangles. For each input, the rectangle uses the larger of its own and the
+stretch dimensions on each axis. This covers the intermediate buffer that
+combines the destination width with the source height. A quarter turn swaps
+the stretch axes. For other rotations and shears, each stretch edge is
+bounded by the output diagonal.
 
 The extension accepts device-color raw and single Flate streams. Flate
 predictors must describe the image's own scanlines. Other encodings, clip paths

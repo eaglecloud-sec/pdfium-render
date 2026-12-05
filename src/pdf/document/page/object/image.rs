@@ -280,8 +280,9 @@ impl<'a> PdfPageImageObject<'a> {
 
     /// Renders an image with an explicit grayscale soft mask at its displayed size.
     /// Each edge of the source image, mask and output must fit `max_side`.
-    /// `max_working_bytes` covers both encoded streams plus an estimate of 16 bytes
-    /// per pixel for each of the three images. Raw and single Flate streams are supported.
+    /// `max_working_bytes` covers both encoded streams plus 16 bytes per pixel for the
+    /// output and the source and mask resampling bounds, including intermediate images.
+    /// Raw and single Flate streams are supported.
     /// Returns `None` when the image is unsupported, exceeds either limit, cannot
     /// be rendered, or the loaded PDFium library lacks the Eagle extension.
     #[cfg(all(feature = "pdfium_eagle_mask", not(target_arch = "wasm32")))]
