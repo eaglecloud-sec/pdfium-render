@@ -8889,6 +8889,20 @@ pub trait PdfiumLibraryBindings: Send + Sync {
         image_object: FPDF_PAGEOBJECT,
     ) -> FPDF_BITMAP;
 
+    /// Renders an image with an explicit soft mask at its displayed size when both
+    /// streams and the output fit the given limits. Returns NULL on failure or
+    /// when the loaded library lacks this extension. The caller owns the bitmap.
+    #[cfg(all(feature = "pdfium_eagle_mask", not(target_arch = "wasm32")))]
+    #[allow(non_snake_case)]
+    unsafe fn FPDFImageObj_GetBoundedSoftMaskBitmap(
+        &self,
+        document: FPDF_DOCUMENT,
+        page: FPDF_PAGE,
+        image_object: FPDF_PAGEOBJECT,
+        max_side: u32,
+        max_working_bytes: u64,
+    ) -> FPDF_BITMAP;
+
     /// Gets the decoded image data of `image_object`. The decoded data is the uncompressed
     /// image data, i.e. the raw image data after having all filters applied. `buffer` is
     /// only modified if `buflen` is longer than the length of the decoded image data.

@@ -14,7 +14,10 @@ TARGET_OS="$2"
 TARGET_CPU="$3"
 PDFIUM_REVISION="99c42f5a6508f738383b5f3ab641959231360353"
 DEPOT_TOOLS_REVISION="3d401c263f5b4ee534eacf967ac7234f7c4ee029"
-CUSTOM_PATCH="$WRAPPER_ROOT/pdfium/patches/eagle_catalog_custom_stream.patch"
+CUSTOM_PATCHES=(
+  "$WRAPPER_ROOT/pdfium/patches/eagle_catalog_custom_stream.patch"
+  "$WRAPPER_ROOT/pdfium/patches/eagle_bounded_soft_mask.patch"
+)
 DEPOT_TOOLS_WINDOWS_PATCH="$WRAPPER_ROOT/pdfium/patches/depot_tools_windows_gsutil_cleanup.patch"
 
 case "$TARGET_OS:$TARGET_CPU" in
@@ -118,8 +121,8 @@ if [[ "$TARGET_OS" == "win" ]]; then
 fi
 
 steps/03-patch.sh
-git -C "$PDFium_SOURCE_DIR" apply --check "$CUSTOM_PATCH"
-git -C "$PDFium_SOURCE_DIR" apply "$CUSTOM_PATCH"
+git -C "$PDFium_SOURCE_DIR" apply --check "${CUSTOM_PATCHES[@]}"
+git -C "$PDFium_SOURCE_DIR" apply "${CUSTOM_PATCHES[@]}"
 if [[ "$TARGET_OS" == "linux" ]]; then
   pushd "$PDFium_SOURCE_DIR" >/dev/null
   build/install-build-deps.sh --no-prompt
@@ -135,7 +138,7 @@ steps/06-build.sh
 if [[ "$TARGET_OS:$TARGET_CPU" == "linux:x64" ]]; then
   ninja -C "$PDFium_BUILD_DIR" pdfium_unittests
   "$PDFium_BUILD_DIR/pdfium_unittests" \
-    --gtest_filter='FlateModule.DecodeWithSizeLimit:PDFCatalogTest.GetCustomStream'
+    --gtest_filter='FlateModule.DecodeWithSizeLimit:PDFCatalogTest.GetCustomStream:PDFEditTest.BoundedSoftMaskBitmap*'
 fi
 
 steps/07-stage.sh
@@ -145,10 +148,10 @@ steps/10-pack.sh
 
 case "$TARGET_OS" in
   linux)
-    nm -D staging/lib/libpdfium.so | grep -F 'FPDFCatalog_GetCustomStream' >/dev/null
+    EXPORTS="$(nm -D staging/lib/libpdfium.so)"
     ;;
   mac)
-    nm -gU staging/lib/libpdfium.dylib | grep -F 'FPDFCatalog_GetCustomStream' >/dev/null
+    EXPORTS="$(nm -gU staging/lib/libpdfium.dylib)"
     ;;
   win)
     VS_TOOLS_ROOTS=(
@@ -170,19 +173,21 @@ case "$TARGET_OS" in
     fi
     echo "verifying Windows exports with: $DUMPBIN"
     PDFIUM_DLL="$(cygpath -w "$BUILDER_ROOT/staging/bin/pdfium.dll")"
-    if ! DUMPBIN_OUTPUT="$(MSYS2_ARG_CONV_EXCL='*' \
+    if ! EXPORTS="$(MSYS2_ARG_CONV_EXCL='*' \
       "$DUMPBIN" /nologo /exports "$PDFIUM_DLL" 2>&1)"; then
-      printf '%s\n' "$DUMPBIN_OUTPUT" >&2
+      printf '%s\n' "$EXPORTS" >&2
       echo "dumpbin.exe failed to inspect staging/bin/pdfium.dll" >&2
-      exit 1
-    fi
-    if ! grep -F 'FPDFCatalog_GetCustomStream' \
-      <<<"$DUMPBIN_OUTPUT" >/dev/null; then
-      echo "FPDFCatalog_GetCustomStream is missing from pdfium.dll exports" >&2
       exit 1
     fi
     ;;
 esac
+
+for symbol in FPDFCatalog_GetCustomStream FPDFImageObj_GetBoundedSoftMaskBitmap; do
+  if ! grep -F "$symbol" <<<"$EXPORTS" >/dev/null; then
+    echo "$symbol is missing from the PDFium exports" >&2
+    exit 1
+  fi
+done
 
 if command -v shasum >/dev/null 2>&1; then
   shasum -a 256 "pdfium-$TARGET_OS-$TARGET_CPU.tgz" > \

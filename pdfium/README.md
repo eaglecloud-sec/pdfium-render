@@ -15,6 +15,36 @@ The build is pinned to:
 Both compressed input and decoded output are bounded by the caller's
 `max_size`, with a hard upper limit of 1 MiB.
 
+`eagle_bounded_soft_mask.patch` adds `FPDFImageObj_GetBoundedSoftMaskBitmap()`.
+The Rust feature `pdfium_eagle_mask` exposes
+`PdfPageImageObject::get_bounded_soft_mask_bitmap()` on native targets.
+It renders an image with an explicit grayscale soft mask once, at its displayed
+size. Each edge of the source image, mask and output must fit `max_side`
+(PDFium supports up to 131071). Before decoding, the estimate reserves 64 KiB
+for fixed renderer workspace, including color palettes, and charges both
+encoded streams plus 16 bytes per pixel for the output and two resampling
+rectangles. Each input also charges 32 bytes per source and stretch edge pixel
+for scanlines and resampling weight tables. For each input, the rectangle uses the larger of its own and the
+stretch dimensions on each axis. This covers the intermediate buffer that
+combines the destination width with the source height. A quarter turn swaps
+the stretch axes. For other rotations and shears, each stretch edge is
+bounded by the output diagonal.
+
+For an uncached indirect mask, the bytes from its file offset to the end of
+the PDF must fit the remaining budget. A bounded read checks the direct
+stream length before loading and charges the encoded copy retained in the
+document cache. This can skip small masks near the start of large PDFs.
+Uncached masks requiring decryption, an indirect length or a compressed
+object lookup are skipped.
+
+The extension accepts device-color raw and single Flate streams. Each Flate
+stream reserves 64 KiB for the inflate state and sliding window. Filters and
+decode parameters must be direct objects, including any entries
+in their arrays. Predictors must describe the image's own scanlines and
+charge four scanlines plus one filter byte. Other encodings, clip paths
+and transfer functions are skipped. Unsupported images, exceeded limits and
+missing exports in older dynamic libraries yield `None`.
+
 ## Build and release
 
 Native artifacts are built from the private `scanlib-client` repository so

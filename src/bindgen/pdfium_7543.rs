@@ -1676,6 +1676,16 @@ unsafe extern "C" {
     ) -> FPDF_BITMAP;
 }
 unsafe extern "C" {
+    #[doc = "Eagle extension. Renders an image with an explicit soft mask within the given size limits."]
+    pub fn FPDFImageObj_GetBoundedSoftMaskBitmap(
+        document: FPDF_DOCUMENT,
+        page: FPDF_PAGE,
+        image_object: FPDF_PAGEOBJECT,
+        max_side: u32,
+        max_working_bytes: u64,
+    ) -> FPDF_BITMAP;
+}
+unsafe extern "C" {
     #[doc = " Get the decoded image data of |image_object|. The decoded data is the\n uncompressed image data, i.e. the raw image data after having all filters\n applied. |buffer| is only modified if |buflen| is longer than the length of\n the decoded image data.\n\n   image_object - handle to an image object.\n   buffer       - buffer for holding the decoded image data.\n   buflen       - length of the buffer in bytes.\n\n Returns the length of the decoded image data."]
     pub fn FPDFImageObj_GetImageDataDecoded(
         image_object: FPDF_PAGEOBJECT,
