@@ -31,14 +31,17 @@ the stretch axes. For other rotations and shears, each stretch edge is
 bounded by the output diagonal.
 
 For an uncached indirect mask, the bytes from its file offset to the end of
-the PDF are reserved before PDFium can load it into the document cache.
-This conservative bound can skip a small mask near the start of a large PDF.
-Uncached masks requiring decryption or lacking a normal file offset are skipped.
+the PDF must fit the remaining budget. A bounded read checks the direct
+stream length before loading and charges the encoded copy retained in the
+document cache. This can skip small masks near the start of large PDFs.
+Uncached masks requiring decryption, an indirect length or a compressed
+object lookup are skipped.
 
 The extension accepts device-color raw and single Flate streams. Each Flate
-stream reserves 64 KiB for the inflate state and sliding window. Predictors
-must describe the image's own scanlines and charge four scanlines plus one
-filter byte. Other encodings, clip paths
+stream reserves 64 KiB for the inflate state and sliding window. Filters and
+decode parameters must be direct objects, including any entries
+in their arrays. Predictors must describe the image's own scanlines and
+charge four scanlines plus one filter byte. Other encodings, clip paths
 and transfer functions are skipped. Unsupported images, exceeded limits and
 missing exports in older dynamic libraries yield `None`.
 

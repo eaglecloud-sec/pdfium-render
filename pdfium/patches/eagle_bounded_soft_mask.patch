@@ -1,3 +1,189 @@
+diff --git a/core/fpdfapi/parser/cpdf_parser.cpp b/core/fpdfapi/parser/cpdf_parser.cpp
+index fcd7658..f860a62 100644
+--- a/core/fpdfapi/parser/cpdf_parser.cpp
++++ b/core/fpdfapi/parser/cpdf_parser.cpp
+@@ -1066,6 +1066,23 @@ uint32_t CPDF_Parser::GetRootObjNum() const {
+   return pRef ? pRef->GetRefObjNum() : CPDF_Object::kInvalidObjNum;
+ }
+
++RetainPtr<CPDF_Stream> CPDF_Parser::ParseBoundedStream(
++    uint32_t objnum,
++    uint64_t max_stream_bytes) {
++  const FX_FILESIZE offset = GetObjectPositionOrZero(objnum);
++  const FX_FILESIZE end = GetDocumentSize();
++  if (security_handler_ || offset <= 0 || offset >= end ||
++      static_cast<uint64_t>(end - offset) > max_stream_bytes) {
++    return nullptr;
++  }
++  const FX_FILESIZE saved_pos = syntax_->GetPos();
++  syntax_->SetPos(offset);
++  auto stream = ToStream(syntax_->GetIndirectObject(
++      objects_holder_, CPDF_SyntaxParser::ParseType::kStrict, max_stream_bytes));
++  syntax_->SetPos(saved_pos);
++  return stream && stream->GetObjNum() == objnum ? stream : nullptr;
++}
++
+ RetainPtr<CPDF_Object> CPDF_Parser::ParseIndirectObject(uint32_t objnum) {
+   if (!IsValidObjectNumber(objnum)) {
+     return nullptr;
+diff --git a/core/fpdfapi/parser/cpdf_parser.h b/core/fpdfapi/parser/cpdf_parser.h
+index 613a1d7..633b9f7 100644
+--- a/core/fpdfapi/parser/cpdf_parser.h
++++ b/core/fpdfapi/parser/cpdf_parser.h
+@@ -28,6 +28,7 @@ class CPDF_Dictionary;
+ class CPDF_LinearizedHeader;
+ class CPDF_Object;
+ class CPDF_ObjectStream;
++class CPDF_Stream;
+ class CPDF_ReadValidator;
+ class CPDF_SecurityHandler;
+ class CPDF_SyntaxParser;
+@@ -96,6 +97,9 @@ class CPDF_Parser {
+   RetainPtr<const CPDF_Dictionary> GetEncryptDict() const;
+
+   RetainPtr<CPDF_Object> ParseIndirectObject(uint32_t objnum);
++  // Reads a normal unencrypted stream with a direct Length within the limit.
++  RetainPtr<CPDF_Stream> ParseBoundedStream(uint32_t objnum,
++                                         uint64_t max_stream_bytes);
+
+   uint32_t GetLastObjNum() const;
+   bool IsValidObjectNumber(uint32_t objnum) const;
+diff --git a/core/fpdfapi/parser/cpdf_syntax_parser.cpp b/core/fpdfapi/parser/cpdf_syntax_parser.cpp
+index 7ee778a..46c6252 100644
+--- a/core/fpdfapi/parser/cpdf_syntax_parser.cpp
++++ b/core/fpdfapi/parser/cpdf_syntax_parser.cpp
+@@ -537,7 +537,8 @@ RetainPtr<CPDF_Object> CPDF_SyntaxParser::GetObjectBody(
+
+ RetainPtr<CPDF_Object> CPDF_SyntaxParser::GetObjectBodyInternal(
+     CPDF_IndirectObjectHolder* pObjList,
+-    ParseType parse_type) {
++    ParseType parse_type,
++    std::optional<uint64_t> max_stream_bytes) {
+   AutoRestorer<int> depth_restorer(&s_CurrentRecursionDepth);
+   if (++s_CurrentRecursionDepth > kParserMaxRecursionDepth) {
+     return nullptr;
+@@ -589,7 +590,7 @@ RetainPtr<CPDF_Object> CPDF_SyntaxParser::GetObjectBodyInternal(
+   if (word == "[") {
+     auto pArray = pdfium::MakeRetain<CPDF_Array>();
+     while (RetainPtr<CPDF_Object> pObj =
+-               GetObjectBodyInternal(pObjList, ParseType::kLoose)) {
++               GetObjectBodyInternal(pObjList, ParseType::kLoose, max_stream_bytes)) {
+       // `pObj` cannot be a stream, per ISO 32000-1:2008 section 7.3.8.1.
+       if (!pObj->IsStream()) {
+         pArray->Append(std::move(pObj));
+@@ -633,7 +634,7 @@ RetainPtr<CPDF_Object> CPDF_SyntaxParser::GetObjectBodyInternal(
+       }
+
+       RetainPtr<CPDF_Object> pObj =
+-          GetObjectBodyInternal(pObjList, ParseType::kLoose);
++          GetObjectBodyInternal(pObjList, ParseType::kLoose, max_stream_bytes);
+       if (!pObj) {
+         if (parse_type == ParseType::kLoose) {
+           continue;
+@@ -655,7 +656,7 @@ RetainPtr<CPDF_Object> CPDF_SyntaxParser::GetObjectBodyInternal(
+       return dict;
+     }
+     pos_restorer.AbandonRestoration();
+-    return ReadStream(std::move(dict));
++    return ReadStream(std::move(dict), max_stream_bytes);
+   }
+   if (word == ">>") {
+     pos_ = SavedObjPos;
+@@ -666,7 +667,8 @@ RetainPtr<CPDF_Object> CPDF_SyntaxParser::GetObjectBodyInternal(
+
+ RetainPtr<CPDF_Object> CPDF_SyntaxParser::GetIndirectObject(
+     CPDF_IndirectObjectHolder* pObjList,
+-    ParseType parse_type) {
++    ParseType parse_type,
++    std::optional<uint64_t> max_stream_bytes) {
+   CPDF_ReadValidator::ScopedSession read_session(GetValidator());
+   const FX_FILESIZE saved_pos = GetPos();
+
+@@ -690,7 +692,8 @@ RetainPtr<CPDF_Object> CPDF_SyntaxParser::GetIndirectObject(
+     return nullptr;
+   }
+
+-  RetainPtr<CPDF_Object> pObj = GetObjectBodyInternal(pObjList, parse_type);
++  RetainPtr<CPDF_Object> pObj =
++      GetObjectBodyInternal(pObjList, parse_type, max_stream_bytes);
+   if (pObj) {
+     pObj->SetObjNum(parser_objnum);
+     pObj->SetGenNum(parser_gennum);
+@@ -769,9 +772,17 @@ FX_FILESIZE CPDF_SyntaxParser::FindStreamEndPos() {
+ }
+
+ RetainPtr<CPDF_Stream> CPDF_SyntaxParser::ReadStream(
+-    RetainPtr<CPDF_Dictionary> dict) {
+-  RetainPtr<const CPDF_Number> pLenObj =
+-      ToNumber(dict->GetDirectObjectFor("Length"));
++    RetainPtr<CPDF_Dictionary> dict,
++    std::optional<uint64_t> max_stream_bytes) {
++  // Bounded reads must not fetch another object stream to resolve Length.
++  RetainPtr<const CPDF_Number> pLenObj = ToNumber(
++      max_stream_bytes ? dict->GetObjectFor("Length")
++                       : dict->GetDirectObjectFor("Length"));
++  if (max_stream_bytes &&
++      (!pLenObj || pLenObj->GetInteger() <= 0 ||
++       static_cast<uint64_t>(pLenObj->GetInteger()) > *max_stream_bytes)) {
++    return nullptr;
++  }
+   FX_FILESIZE len = pLenObj ? pLenObj->GetInteger() : -1;
+
+   // Locate the start of stream.
+@@ -827,6 +838,9 @@ RetainPtr<CPDF_Stream> CPDF_SyntaxParser::ReadStream(
+     }
+   }
+
++  if (len < 0 && max_stream_bytes) {
++    return nullptr;
++  }
+   if (len < 0) {
+     // If len is not available or incorrect, len needs to be calculated
+     // by searching the keywords "endstream" or "endobj".
+diff --git a/core/fpdfapi/parser/cpdf_syntax_parser.h b/core/fpdfapi/parser/cpdf_syntax_parser.h
+index 79fc68d..60d2804 100644
+--- a/core/fpdfapi/parser/cpdf_syntax_parser.h
++++ b/core/fpdfapi/parser/cpdf_syntax_parser.h
+@@ -11,6 +11,7 @@
+
+ #include <array>
+ #include <memory>
++#include <optional>
+ #include <vector>
+
+ #include "core/fpdfapi/parser/cpdf_stream.h"
+@@ -55,8 +56,10 @@ class CPDF_SyntaxParser {
+   void SetPos(FX_FILESIZE pos);
+
+   RetainPtr<CPDF_Object> GetObjectBody(CPDF_IndirectObjectHolder* pObjList);
+-  RetainPtr<CPDF_Object> GetIndirectObject(CPDF_IndirectObjectHolder* pObjList,
+-                                           ParseType parse_type);
++  RetainPtr<CPDF_Object> GetIndirectObject(
++      CPDF_IndirectObjectHolder* pObjList,
++      ParseType parse_type,
++      std::optional<uint64_t> max_stream_bytes = std::nullopt);
+
+   ByteString GetKeyword();
+   void ToNextLine();
+@@ -108,13 +111,16 @@ class CPDF_SyntaxParser {
+   unsigned int ReadEOLMarkers(FX_FILESIZE pos);
+   FX_FILESIZE FindWordPos(ByteStringView word);
+   FX_FILESIZE FindStreamEndPos();
+-  RetainPtr<CPDF_Stream> ReadStream(RetainPtr<CPDF_Dictionary> dict);
++  RetainPtr<CPDF_Stream> ReadStream(
++      RetainPtr<CPDF_Dictionary> dict,
++      std::optional<uint64_t> max_stream_bytes);
+
+   bool IsPositionRead(FX_FILESIZE pos) const;
+
+   RetainPtr<CPDF_Object> GetObjectBodyInternal(
+       CPDF_IndirectObjectHolder* pObjList,
+-      ParseType parse_type);
++      ParseType parse_type,
++      std::optional<uint64_t> max_stream_bytes = std::nullopt);
+
+   RetainPtr<CPDF_ReadValidator> file_access_;
+   // The syntax parser use position relative to header offset.
 diff --git a/fpdfsdk/BUILD.gn b/fpdfsdk/BUILD.gn
 index fa21e20..f81d52b 100644
 --- a/fpdfsdk/BUILD.gn
@@ -11,13 +197,15 @@ index fa21e20..f81d52b 100644
      "../core/fpdfapi/parser",
      "../core/fpdfapi/parser:unit_test_support",
 diff --git a/fpdfsdk/fpdf_edit_unittest.cpp b/fpdfsdk/fpdf_edit_unittest.cpp
-index 5f6fb0f..95d8adc 100644
+index 5f6fb0f..36ead12 100644
 --- a/fpdfsdk/fpdf_edit_unittest.cpp
 +++ b/fpdfsdk/fpdf_edit_unittest.cpp
-@@ -4,7 +4,19 @@
+@@ -4,7 +4,21 @@
 
  #include "public/fpdf_edit.h"
 
++#include <string>
++
 +#include "core/fpdfapi/page/cpdf_image.h"
 +#include "core/fpdfapi/page/cpdf_imageobject.h"
  #include "core/fpdfapi/page/test_with_page_module.h"
@@ -34,7 +222,7 @@ index 5f6fb0f..95d8adc 100644
  #include "testing/gtest/include/gtest/gtest.h"
 
  using PDFEditTest = TestWithPageModule;
-@@ -62,3 +74,170 @@ TEST_F(PDFEditTest, LineCap) {
+@@ -62,3 +76,207 @@ TEST_F(PDFEditTest, LineCap) {
 
    FPDFPageObj_Destroy(path);
  }
@@ -130,6 +318,17 @@ index 5f6fb0f..95d8adc 100644
 +  EXPECT_FALSE(render(5, kBothFlate - 1));
 +  EXPECT_TRUE(render(5, kBothFlate));
 +
++  // The bounded subset accepts direct filter metadata only.
++  auto metadata = doc.NewIndirect<CPDF_Name>("FlateDecode");
++  mask->GetMutableDict()->SetNewFor<CPDF_Reference>("Filter", &doc,
++                                                    metadata->GetObjNum());
++  EXPECT_FALSE(render(5, 1024 * 1024));
++  mask->GetMutableDict()->SetNewFor<CPDF_Name>("Filter", "FlateDecode");
++  auto indirect_params = doc.NewIndirect<CPDF_Dictionary>();
++  mask->GetMutableDict()->SetNewFor<CPDF_Reference>(
++      "DecodeParms", &doc, indirect_params->GetObjNum());
++  EXPECT_FALSE(render(5, 1024 * 1024));
++
 +  // Inverted grayscale uses an ARGB palette even for a tiny raw image.
 +  const uint8_t gray[] = {0, 64, 192, 255};
 +  base->SetDataAndRemoveFilter(gray);
@@ -167,13 +366,16 @@ index 5f6fb0f..95d8adc 100644
 +endstream
 +endobj
 +6 0 obj
-+<< /Type /XObject /Subtype /Image /Width 2 /Height 2 /BitsPerComponent 8 /ColorSpace /DeviceGray /Length 4 >>
++<< /Type /XObject /Subtype /Image /Width 2 /Height 2 /BitsPerComponent 8 /ColorSpace /DeviceGray /Length 00004 >>
 +stream
 +abcd
 +endstream
 +endobj
++7 0 obj
++4
++endobj
 +xref
-+0 7
++0 8
 +0000000000 65535 f
 +0000000009 00000 n
 +0000000058 00000 n
@@ -181,10 +383,11 @@ index 5f6fb0f..95d8adc 100644
 +0000000241 00000 n
 +0000000315 00000 n
 +0000000483 00000 n
++0000000634 00000 n
 +trailer
-+<< /Size 7 /Root 1 0 R >>
++<< /Size 8 /Root 1 0 R >>
 +startxref
-+630
++651
 +%%EOF
 +)PDF";
 +  ScopedFPDFDocument doc(FPDF_LoadMemDocument(kPdf, sizeof(kPdf) - 1, nullptr));
@@ -204,12 +407,34 @@ index 5f6fb0f..95d8adc 100644
 +      doc.get(), page.get(), image, 2, base_budget + 2 * sizeof(kPdf)));
 +  EXPECT_TRUE(bitmap);
 +  EXPECT_TRUE(native_doc->GetIndirectObject(6));
++
++  // A valid indirect length can be resolved by ordinary PDFium. The bounded
++  // reader skips it without loading either the length or the mask into cache.
++  std::string indirect_length = kPdf;
++  const auto offset = indirect_length.find("00004 >>");
++  ASSERT_NE(offset, std::string::npos);
++  indirect_length.replace(offset, 5, "7 0 R");
++  ScopedFPDFDocument doc2(FPDF_LoadMemDocument64(
++      indirect_length.data(), indirect_length.size(), nullptr));
++  ASSERT_TRUE(doc2);
++  ScopedFPDFPage page2(FPDF_LoadPage(doc2.get(), 0));
++  ASSERT_TRUE(page2);
++  FPDF_PAGEOBJECT image2 = FPDFPage_GetObject(page2.get(), 0);
++  ASSERT_TRUE(image2);
++  auto* native2 = CPDFDocumentFromFPDFDocument(doc2.get());
++  EXPECT_FALSE(FPDFImageObj_GetBoundedSoftMaskBitmap(
++      doc2.get(), page2.get(), image2, 2, base_budget + 2 * sizeof(kPdf)));
++  EXPECT_FALSE(native2->GetIndirectObject(6));
++  EXPECT_FALSE(native2->GetIndirectObject(7));
++  ScopedFPDFBitmap ordinary(
++      FPDFImageObj_GetRenderedBitmap(doc2.get(), page2.get(), image2));
++  EXPECT_TRUE(ordinary);
 +}
 diff --git a/fpdfsdk/fpdf_editimg.cpp b/fpdfsdk/fpdf_editimg.cpp
-index 80b3732..46dbb57 100644
+index 80b3732..c68616f 100644
 --- a/fpdfsdk/fpdf_editimg.cpp
 +++ b/fpdfsdk/fpdf_editimg.cpp
-@@ -20,15 +20,20 @@
+@@ -20,7 +20,10 @@
  #include "core/fpdfapi/page/cpdf_pageobject.h"
  #include "core/fpdfapi/parser/cpdf_array.h"
  #include "core/fpdfapi/parser/cpdf_dictionary.h"
@@ -219,10 +444,8 @@ index 80b3732..46dbb57 100644
 +#include "core/fpdfapi/parser/cpdf_reference.h"
  #include "core/fpdfapi/parser/cpdf_stream.h"
  #include "core/fpdfapi/parser/cpdf_stream_acc.h"
-+#include "core/fpdfapi/parser/fpdf_parser_decode.h"
  #include "core/fpdfapi/render/cpdf_imagerenderer.h"
- #include "core/fpdfapi/render/cpdf_rendercontext.h"
- #include "core/fpdfapi/render/cpdf_renderstatus.h"
+@@ -29,6 +32,7 @@
  #include "core/fxcrt/compiler_specific.h"
  #include "core/fxcrt/notreached.h"
  #include "core/fxcrt/stl_util.h"
@@ -230,7 +453,7 @@ index 80b3732..46dbb57 100644
  #include "core/fxge/cfx_defaultrenderdevice.h"
  #include "core/fxge/dib/cfx_dibitmap.h"
  #include "fpdfsdk/cpdfsdk_customaccess.h"
-@@ -83,6 +88,160 @@ CPDF_ImageObject* CPDFImageObjectFromFPDFPageObject(
+@@ -83,6 +87,201 @@ CPDF_ImageObject* CPDFImageObjectFromFPDFPageObject(
    return pPageObject ? pPageObject->AsImage() : nullptr;
  }
 
@@ -264,12 +487,45 @@ index 80b3732..46dbb57 100644
 +  return true;
 +}
 +
++// The image renderer resolves indirect metadata through the document parser.
++// Accept only direct scalar values, including a single direct array level.
++bool HasDirectImageValue(const CPDF_Dictionary& dict,
++                         ByteStringView key,
++                         size_t max_items) {
++  const auto value = dict.GetObjectFor(key);
++  if (!value) {
++    return true;
++  }
++  if (const auto* items = value->AsArray()) {
++    if (items->size() > max_items) {
++      return false;
++    }
++    for (size_t i = 0; i < items->size(); ++i) {
++      const auto item = items->GetObjectAt(i);
++      if (!item || !item->IsNumber()) {
++        return false;
++      }
++    }
++    return true;
++  }
++  return value->IsNumber() || value->IsBoolean() || value->IsName();
++}
++
 +bool AdmitImageStream(const CPDF_Stream& stream,
 +                      bool is_mask,
 +                      CFX_Size stretch,
 +                      uint32_t max_side,
 +                      uint64_t* remaining) {
 +  const auto dict = stream.GetDict();
++  if (!HasDirectImageValue(*dict, "Width", 0) ||
++      !HasDirectImageValue(*dict, "Height", 0) ||
++      !HasDirectImageValue(*dict, "BitsPerComponent", 0) ||
++      !HasDirectImageValue(*dict, "ImageMask", 0) ||
++      !HasDirectImageValue(*dict, "Decode", 8) ||
++      !HasDirectImageValue(*dict, "Matte", 4) ||
++      dict->KeyExist("Mask") || (is_mask && dict->KeyExist("SMask"))) {
++    return false;
++  }
 +  const int width = dict->GetIntegerFor("Width");
 +  const int height = dict->GetIntegerFor("Height");
 +  const size_t encoded_size = stream.GetRawSize();
@@ -309,19 +565,36 @@ index 80b3732..46dbb57 100644
 +
 +  // Raw and single Flate streams use the PDF dimensions for scanline decode.
 +  // Other codecs may choose an independent size from their encoded data.
-+  const auto filter_array = dict->GetArrayFor("Filter");
-+  if (filter_array && filter_array->size() != 1) {
-+    return false;
-+  }
-+  const auto filters = GetDecoderArray(dict);
-+  if (!filters) {
-+    return false;
-+  }
-+  if (filters->empty()) {
++  auto filter = dict->GetObjectFor("Filter");
++  if (!filter) {
 +    return true;
 +  }
-+  const auto& [filter, params] = filters->front();
-+  if (filter != "FlateDecode" && filter != "Fl") {
++  auto params = dict->GetObjectFor("DecodeParms");
++  if (const auto* filters = filter->AsArray()) {
++    if (filters->size() != 1) {
++      return false;
++    }
++    if (params) {
++      const auto* array = params->AsArray();
++      if (!array || array->size() != 1) {
++        return false;
++      }
++      params = array->GetObjectAt(0);
++    }
++    filter = filters->GetObjectAt(0);
++  }
++  if (!filter || !filter->IsName() ||
++      (filter->GetString() != "FlateDecode" && filter->GetString() != "Fl")) {
++    return false;
++  }
++  const auto* predictor = params ? params->AsDictionary() : nullptr;
++  if (params && !params->IsNull() && !predictor) {
++    return false;
++  }
++  if (predictor && (!HasDirectImageValue(*predictor, "Predictor", 0) ||
++                    !HasDirectImageValue(*predictor, "Columns", 0) ||
++                    !HasDirectImageValue(*predictor, "Colors", 0) ||
++                    !HasDirectImageValue(*predictor, "BitsPerComponent", 0))) {
 +    return false;
 +  }
 +  // Per stream: a 32 KiB inflate window, decoder state and allocation overhead.
@@ -330,7 +603,6 @@ index 80b3732..46dbb57 100644
 +    return false;
 +  }
 +  *remaining -= kFlateWorkingBytes;
-+  const auto* predictor = params ? params->AsDictionary() : nullptr;
 +  if (!predictor || predictor->GetIntegerFor("Predictor", 1) == 1) {
 +    return true;
 +  }
@@ -367,31 +639,23 @@ index 80b3732..46dbb57 100644
 +    return ToStream(std::move(cached));
 +  }
 +
-+  // ReadStream materializes an uncached stream. Its encoded length cannot
-+  // exceed the rest of the source file for a normal, unencrypted object.
-+  // Reserve that bound before resolving it. The loaded copy stays in the
-+  // document cache, so the decoder's own input is charged separately.
-+  const auto* parser = doc->GetParser();
-+  if (!parser || parser->GetSecurityHandler()) {
++  // ReadStream materializes the encoded bytes into the document cache.
++  // A bounded parse checks the length before allocation and cannot follow
++  // indirect Length metadata. The decoder's copy is charged separately.
++  auto* parser = doc->GetParser();
++  auto stream = parser ? parser->ParseBoundedStream(objnum, *remaining) : nullptr;
++  if (!stream || stream->GetRawSize() > *remaining ||
++      !doc->ReplaceIndirectObjectIfHigherGeneration(objnum, stream)) {
 +    return nullptr;
 +  }
-+  const FX_FILESIZE offset = parser->GetObjectPositionOrZero(objnum);
-+  const FX_FILESIZE end = parser->GetDocumentSize();
-+  if (offset <= 0 || offset >= end) {
-+    return nullptr;
-+  }
-+  const uint64_t available = static_cast<uint64_t>(end - offset);
-+  if (available > *remaining) {
-+    return nullptr;
-+  }
-+  *remaining -= available;
-+  return ToStream(doc->GetOrParseIndirectObject(objnum));
++  *remaining -= stream->GetRawSize();
++  return stream;
 +}
 +
  bool LoadJpegHelper(FPDF_PAGE* pages,
                      int count,
                      FPDF_PAGEOBJECT image_object,
-@@ -315,8 +474,7 @@ FPDFImageObj_GetRenderedBitmap(FPDF_DOCUMENT document,
+@@ -315,8 +514,7 @@ FPDFImageObj_GetRenderedBitmap(FPDF_DOCUMENT document,
 
    // Create |result_bitmap|.
    const CFX_Matrix& image_matrix = image->matrix();
@@ -401,7 +665,7 @@ index 80b3732..46dbb57 100644
    auto result_bitmap = pdfium::MakeRetain<CFX_DIBitmap>();
    if (!result_bitmap->Create(static_cast<int>(output_width),
                               static_cast<int>(output_height),
-@@ -371,6 +529,55 @@ FPDFImageObj_GetRenderedBitmap(FPDF_DOCUMENT document,
+@@ -371,6 +569,56 @@ FPDFImageObj_GetRenderedBitmap(FPDF_DOCUMENT document,
    return FPDFBitmapFromCFXDIBitmap(result_bitmap.Leak());
  }
 
@@ -428,7 +692,8 @@ index 80b3732..46dbb57 100644
 +  const auto stream = image->GetStream();
 +  const auto mask_obj = stream ? stream->GetDict()->GetObjectFor("SMask") : nullptr;
 +  // Clip paths and transfer functions can render additional PDF resources.
-+  if (!mask_obj || obj->clip_path().HasRef() || obj->general_state().GetTR()) {
++  if (!mask_obj || obj->clip_path().HasRef() || obj->general_state().GetTR() ||
++      image->GetOC()) {
 +    return nullptr;
 +  }
 +
