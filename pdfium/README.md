@@ -29,7 +29,8 @@ the stretch axes. For other rotations and shears, each stretch edge is
 bounded by the output diagonal.
 
 The extension accepts device-color raw and single Flate streams. Flate
-predictors must describe the image's own scanlines. Other encodings, clip paths
+predictors must describe the image's own scanlines. Each predictor also charges
+four scanlines and one filter byte. Other encodings, clip paths
 and transfer functions are skipped. Unsupported images, exceeded limits and
 missing exports in older dynamic libraries yield `None`.
 

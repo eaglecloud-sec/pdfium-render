@@ -11,7 +11,7 @@ index fa21e20..f81d52b 100644
      "../core/fpdfapi/parser",
      "../core/fpdfapi/parser:unit_test_support",
 diff --git a/fpdfsdk/fpdf_edit_unittest.cpp b/fpdfsdk/fpdf_edit_unittest.cpp
-index 5f6fb0f..7504805 100644
+index 5f6fb0f..cd3ca23 100644
 --- a/fpdfsdk/fpdf_edit_unittest.cpp
 +++ b/fpdfsdk/fpdf_edit_unittest.cpp
 @@ -4,7 +4,18 @@
@@ -33,7 +33,7 @@ index 5f6fb0f..7504805 100644
  #include "testing/gtest/include/gtest/gtest.h"
 
  using PDFEditTest = TestWithPageModule;
-@@ -62,3 +73,57 @@ TEST_F(PDFEditTest, LineCap) {
+@@ -62,3 +73,73 @@ TEST_F(PDFEditTest, LineCap) {
 
    FPDFPageObj_Destroy(path);
  }
@@ -90,12 +90,28 @@ index 5f6fb0f..7504805 100644
 +  constexpr uint64_t kSheared = 16 * (3 * 3 + 5 * 5 + 5 * 5) + kEncoded;
 +  EXPECT_FALSE(render(5, kSheared - 1));
 +  EXPECT_TRUE(render(5, kSheared));
++
++  // Two PNG-predicted rows of two black RGB pixels (six bytes per row).
++  const uint8_t kFlateRgb[] = {0x78, 0x9c, 0x63, 0x60, 0x40, 0x06,
++                               0x00, 0x00, 0x0e, 0x00, 0x01};
++  base->SetData(kFlateRgb);
++  auto dict = base->GetMutableDict();
++  dict->SetNewFor<CPDF_Name>("Filter", "FlateDecode");
++  auto params = dict->SetNewFor<CPDF_Dictionary>("DecodeParms");
++  params->SetNewFor<CPDF_Number>("Predictor", 15);
++  params->SetNewFor<CPDF_Number>("Columns", 2);
++  params->SetNewFor<CPDF_Number>("Colors", 3);
++  object.SetImageMatrix(CFX_Matrix(4, 0, 0, 3, 0, 0));
++  constexpr uint64_t kPredicted =
++      kBudget - sizeof(rgb) + sizeof(kFlateRgb) + 4 * 6 + 1;
++  EXPECT_FALSE(render(5, kPredicted - 1));
++  EXPECT_TRUE(render(5, kPredicted));
 +}
 diff --git a/fpdfsdk/fpdf_editimg.cpp b/fpdfsdk/fpdf_editimg.cpp
-index 80b3732..ccf9d97 100644
+index 80b3732..bf7ae89 100644
 --- a/fpdfsdk/fpdf_editimg.cpp
 +++ b/fpdfsdk/fpdf_editimg.cpp
-@@ -23,6 +23,7 @@
+@@ -23,12 +23,14 @@
  #include "core/fpdfapi/parser/cpdf_name.h"
  #include "core/fpdfapi/parser/cpdf_stream.h"
  #include "core/fpdfapi/parser/cpdf_stream_acc.h"
@@ -103,7 +119,14 @@ index 80b3732..ccf9d97 100644
  #include "core/fpdfapi/render/cpdf_imagerenderer.h"
  #include "core/fpdfapi/render/cpdf_rendercontext.h"
  #include "core/fpdfapi/render/cpdf_renderstatus.h"
-@@ -83,6 +84,98 @@ CPDF_ImageObject* CPDFImageObjectFromFPDFPageObject(
+ #include "core/fxcrt/compiler_specific.h"
+ #include "core/fxcrt/notreached.h"
+ #include "core/fxcrt/stl_util.h"
++#include "core/fxge/calculate_pitch.h"
+ #include "core/fxge/cfx_defaultrenderdevice.h"
+ #include "core/fxge/dib/cfx_dibitmap.h"
+ #include "fpdfsdk/cpdfsdk_customaccess.h"
+@@ -83,6 +85,111 @@ CPDF_ImageObject* CPDFImageObjectFromFPDFPageObject(
    return pPageObject ? pPageObject->AsImage() : nullptr;
  }
 
@@ -194,15 +217,28 @@ index 80b3732..ccf9d97 100644
 +  // Predictor row buffers must describe the same scanlines as the image.
 +  const int channels =
 +      color == "DeviceGray" ? 1 : (color == "DeviceRGB" ? 3 : 4);
-+  return predictor->GetIntegerFor("Columns", 1) == width &&
-+         predictor->GetIntegerFor("Colors", 1) == channels &&
-+         predictor->GetIntegerFor("BitsPerComponent", 8) == bits;
++  if (predictor->GetIntegerFor("Columns", 1) != width ||
++      predictor->GetIntegerFor("Colors", 1) != channels ||
++      predictor->GetIntegerFor("BitsPerComponent", 8) != bits) {
++    return false;
++  }
++  const auto pitch = fxge::CalculatePitch8(bits, channels, width);
++  if (!pitch) {
++    return false;
++  }
++  // FlatePredictorScanlineDecoder retains four rows plus one filter byte.
++  const uint64_t row_bytes = 4 * static_cast<uint64_t>(*pitch) + 1;
++  if (row_bytes > *remaining) {
++    return false;
++  }
++  *remaining -= row_bytes;
++  return true;
 +}
 +
  bool LoadJpegHelper(FPDF_PAGE* pages,
                      int count,
                      FPDF_PAGEOBJECT image_object,
-@@ -315,8 +408,7 @@ FPDFImageObj_GetRenderedBitmap(FPDF_DOCUMENT document,
+@@ -315,8 +422,7 @@ FPDFImageObj_GetRenderedBitmap(FPDF_DOCUMENT document,
 
    // Create |result_bitmap|.
    const CFX_Matrix& image_matrix = image->matrix();
@@ -212,7 +248,7 @@ index 80b3732..ccf9d97 100644
    auto result_bitmap = pdfium::MakeRetain<CFX_DIBitmap>();
    if (!result_bitmap->Create(static_cast<int>(output_width),
                               static_cast<int>(output_height),
-@@ -371,6 +463,43 @@ FPDFImageObj_GetRenderedBitmap(FPDF_DOCUMENT document,
+@@ -371,6 +477,43 @@ FPDFImageObj_GetRenderedBitmap(FPDF_DOCUMENT document,
    return FPDFBitmapFromCFXDIBitmap(result_bitmap.Leak());
  }
 
@@ -269,7 +305,7 @@ index b0da1f2..a783ac0 100644
      CHK(FPDFImageObj_GetImageDataDecoded);
      CHK(FPDFImageObj_GetImageDataRaw);
 diff --git a/public/fpdf_edit.h b/public/fpdf_edit.h
-index 0f3c4c5..7a137b7 100644
+index 0f3c4c5..a914bbf 100644
 --- a/public/fpdf_edit.h
 +++ b/public/fpdf_edit.h
 @@ -812,6 +812,20 @@ FPDFImageObj_GetRenderedBitmap(FPDF_DOCUMENT document,
@@ -278,11 +314,11 @@ index 0f3c4c5..7a137b7 100644
 
 +// Eagle API. Renders an image with an explicit grayscale soft mask at its
 +// displayed size. Each edge of the source, mask and output must fit |max_side|.
-+// |max_working_bytes| covers both encoded streams plus 16 bytes per pixel for
-+// the output and the source and mask resampling bounds (see the Eagle README).
-+// Returns NULL for unsupported images, exceeded limits or failure.
-+// The caller owns the bitmap and must destroy it
-+// using FPDFBitmap_Destroy(). See FPDFImageObj_GetRenderedBitmap() for handles.
++// |max_working_bytes| covers both encoded streams, Flate predictor rows and
++// 16 bytes per pixel for the output and both resampling rectangles (see the
++// Eagle README). Returns NULL for unsupported images, exceeded limits or
++// failure. The caller owns the bitmap and must use FPDFBitmap_Destroy().
++// See FPDFImageObj_GetRenderedBitmap() for handles.
 +FPDF_EXPORT FPDF_BITMAP FPDF_CALLCONV
 +FPDFImageObj_GetBoundedSoftMaskBitmap(FPDF_DOCUMENT document,
 +                                      FPDF_PAGE page,
