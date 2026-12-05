@@ -11,16 +11,17 @@ index fa21e20..f81d52b 100644
      "../core/fpdfapi/parser",
      "../core/fpdfapi/parser:unit_test_support",
 diff --git a/fpdfsdk/fpdf_edit_unittest.cpp b/fpdfsdk/fpdf_edit_unittest.cpp
-index 5f6fb0f..26b270b 100644
+index 5f6fb0f..d7fec32 100644
 --- a/fpdfsdk/fpdf_edit_unittest.cpp
 +++ b/fpdfsdk/fpdf_edit_unittest.cpp
-@@ -4,7 +4,18 @@
+@@ -4,7 +4,19 @@
 
  #include "public/fpdf_edit.h"
 
 +#include "core/fpdfapi/page/cpdf_image.h"
 +#include "core/fpdfapi/page/cpdf_imageobject.h"
  #include "core/fpdfapi/page/test_with_page_module.h"
++#include "core/fpdfapi/parser/cpdf_array.h"
 +#include "core/fpdfapi/parser/cpdf_dictionary.h"
 +#include "core/fpdfapi/parser/cpdf_name.h"
 +#include "core/fpdfapi/parser/cpdf_number.h"
@@ -33,7 +34,7 @@ index 5f6fb0f..26b270b 100644
  #include "testing/gtest/include/gtest/gtest.h"
 
  using PDFEditTest = TestWithPageModule;
-@@ -62,3 +73,86 @@ TEST_F(PDFEditTest, LineCap) {
+@@ -62,3 +74,103 @@ TEST_F(PDFEditTest, LineCap) {
 
    FPDFPageObj_Destroy(path);
  }
@@ -65,13 +66,16 @@ index 5f6fb0f..26b270b 100644
 +  };
 +
 +  constexpr uint64_t kEncoded = sizeof(rgb) + sizeof(alpha);
-+  constexpr uint64_t kBudget = 16 * (4 * 3 + 4 * 3 + 4 * 5) + kEncoded;
++  constexpr uint64_t kRenderWorkspace = 64 * 1024;
++  constexpr uint64_t kBudget =
++      kRenderWorkspace + 16 * (4 * 3 + 4 * 3 + 4 * 5) + kEncoded;
 +  EXPECT_FALSE(render(5, kBudget));  // Opaque image.
 +  base->GetMutableDict()->SetNewFor<CPDF_Reference>("SMask", &doc,
 +                                                    mask->GetObjNum());
 +  EXPECT_FALSE(render(4, kBudget));  // Only the mask exceeds the edge limit.
 +  // The output and both source areas fit; the 4-by-5 intermediate does not.
-+  EXPECT_FALSE(render(5, 16 * (4 * 3 + 2 * 2 + 1 * 5) + kEncoded));
++  EXPECT_FALSE(
++      render(5, kRenderWorkspace + 16 * (4 * 3 + 2 * 2 + 1 * 5) + kEncoded));
 +  EXPECT_FALSE(render(5, kBudget - 1));
 +  ScopedFPDFBitmap bitmap = render(5, kBudget);
 +  ASSERT_TRUE(bitmap);
@@ -82,12 +86,14 @@ index 5f6fb0f..26b270b 100644
 +  EXPECT_NE(dib->GetScanline(0)[3], dib->GetScanline(2)[3]);
 +
 +  object.SetImageMatrix(CFX_Matrix(0, 3, 4, 0, 0, 0));
-+  constexpr uint64_t kRotated = 16 * (4 * 3 + 3 * 4 + 3 * 5) + kEncoded;
++  constexpr uint64_t kRotated =
++      kRenderWorkspace + 16 * (4 * 3 + 3 * 4 + 3 * 5) + kEncoded;
 +  EXPECT_FALSE(render(5, kRotated - 1));
 +  EXPECT_TRUE(render(5, kRotated));
 +
 +  object.SetImageMatrix(CFX_Matrix(2, 1, 1, 2, 0, 0));
-+  constexpr uint64_t kSheared = 16 * (3 * 3 + 5 * 5 + 5 * 5) + kEncoded;
++  constexpr uint64_t kSheared =
++      kRenderWorkspace + 16 * (3 * 3 + 5 * 5 + 5 * 5) + kEncoded;
 +  EXPECT_FALSE(render(5, kSheared - 1));
 +  EXPECT_TRUE(render(5, kSheared));
 +
@@ -119,9 +125,21 @@ index 5f6fb0f..26b270b 100644
 +      kPredicted - sizeof(alpha) + sizeof(kFlateAlpha) + kDecoder;
 +  EXPECT_FALSE(render(5, kBothFlate - 1));
 +  EXPECT_TRUE(render(5, kBothFlate));
++
++  // Inverted grayscale uses an ARGB palette even for a tiny raw image.
++  const uint8_t gray[] = {0, 64, 192, 255};
++  base->SetDataAndRemoveFilter(gray);
++  mask->SetDataAndRemoveFilter(alpha);
++  dict->SetNewFor<CPDF_Name>("ColorSpace", "DeviceGray");
++  auto decode = dict->SetNewFor<CPDF_Array>("Decode");
++  decode->AppendNew<CPDF_Number>(1);
++  decode->AppendNew<CPDF_Number>(0);
++  constexpr uint64_t kGray = kBudget - sizeof(rgb) + sizeof(gray);
++  EXPECT_FALSE(render(5, kGray - kRenderWorkspace));
++  EXPECT_TRUE(render(5, kGray));
 +}
 diff --git a/fpdfsdk/fpdf_editimg.cpp b/fpdfsdk/fpdf_editimg.cpp
-index 80b3732..e718832 100644
+index 80b3732..c569904 100644
 --- a/fpdfsdk/fpdf_editimg.cpp
 +++ b/fpdfsdk/fpdf_editimg.cpp
 @@ -23,12 +23,14 @@
@@ -267,7 +285,7 @@ index 80b3732..e718832 100644
    auto result_bitmap = pdfium::MakeRetain<CFX_DIBitmap>();
    if (!result_bitmap->Create(static_cast<int>(output_width),
                               static_cast<int>(output_height),
-@@ -371,6 +483,43 @@ FPDFImageObj_GetRenderedBitmap(FPDF_DOCUMENT document,
+@@ -371,6 +483,51 @@ FPDFImageObj_GetRenderedBitmap(FPDF_DOCUMENT document,
    return FPDFBitmapFromCFXDIBitmap(result_bitmap.Leak());
  }
 
@@ -277,6 +295,14 @@ index 80b3732..e718832 100644
 +                                      FPDF_PAGEOBJECT image_object,
 +                                      uint32_t max_side,
 +                                      uint64_t max_working_bytes) {
++  // Rendering also creates fixed-size objects, including ARGB palettes for
++  // grayscale with a custom Decode array. Reserve these before opening streams.
++  constexpr uint64_t kRenderWorkspace = 64 * 1024;
++  if (max_working_bytes < kRenderWorkspace) {
++    return nullptr;
++  }
++  max_working_bytes -= kRenderWorkspace;
++
 +  auto* obj = CPDFImageObjectFromFPDFPageObject(image_object);
 +  auto* doc = CPDFDocumentFromFPDFDocument(document);
 +  const auto image = obj ? obj->GetImage() : nullptr;
@@ -324,18 +350,19 @@ index b0da1f2..a783ac0 100644
      CHK(FPDFImageObj_GetImageDataDecoded);
      CHK(FPDFImageObj_GetImageDataRaw);
 diff --git a/public/fpdf_edit.h b/public/fpdf_edit.h
-index 0f3c4c5..6237e3c 100644
+index 0f3c4c5..cb5cc77 100644
 --- a/public/fpdf_edit.h
 +++ b/public/fpdf_edit.h
-@@ -812,6 +812,20 @@ FPDFImageObj_GetRenderedBitmap(FPDF_DOCUMENT document,
+@@ -812,6 +812,21 @@ FPDFImageObj_GetRenderedBitmap(FPDF_DOCUMENT document,
                                 FPDF_PAGE page,
                                 FPDF_PAGEOBJECT image_object);
 
 +// Eagle API. Renders an image with an explicit grayscale soft mask at its
 +// displayed size. Each edge of the source, mask and output must fit |max_side|.
-+// |max_working_bytes| covers both encoded streams, Flate decoder storage and
-+// 16 bytes per pixel for the output and both resampling rectangles (see the
-+// Eagle README). Returns NULL for unsupported images, exceeded limits or
++// |max_working_bytes| limits an estimate including renderer workspace, both
++// streams, decoder storage and 16 bytes per pixel for the output and both
++// resampling rectangles. See the Eagle README for the accounting formula.
++// Returns NULL for unsupported images, exceeded limits or
 +// failure. The caller owns the bitmap and must use FPDFBitmap_Destroy().
 +// See FPDFImageObj_GetRenderedBitmap() for handles.
 +FPDF_EXPORT FPDF_BITMAP FPDF_CALLCONV
