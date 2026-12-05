@@ -23,11 +23,17 @@ size. Each edge of the source image, mask and output must fit `max_side`
 (PDFium supports up to 131071). Before decoding, the estimate reserves 64 KiB
 for fixed renderer workspace, including color palettes, and charges both
 encoded streams plus 16 bytes per pixel for the output and two resampling
-rectangles. For each input, the rectangle uses the larger of its own and the
+rectangles. Each input also charges 32 bytes per source and stretch edge pixel
+for scanlines and resampling weight tables. For each input, the rectangle uses the larger of its own and the
 stretch dimensions on each axis. This covers the intermediate buffer that
 combines the destination width with the source height. A quarter turn swaps
 the stretch axes. For other rotations and shears, each stretch edge is
 bounded by the output diagonal.
+
+For an uncached indirect mask, the bytes from its file offset to the end of
+the PDF are reserved before PDFium can load it into the document cache.
+This conservative bound can skip a small mask near the start of a large PDF.
+Uncached masks requiring decryption or lacking a normal file offset are skipped.
 
 The extension accepts device-color raw and single Flate streams. Each Flate
 stream reserves 64 KiB for the inflate state and sliding window. Predictors

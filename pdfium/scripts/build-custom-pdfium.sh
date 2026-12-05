@@ -138,7 +138,7 @@ steps/06-build.sh
 if [[ "$TARGET_OS:$TARGET_CPU" == "linux:x64" ]]; then
   ninja -C "$PDFium_BUILD_DIR" pdfium_unittests
   "$PDFium_BUILD_DIR/pdfium_unittests" \
-    --gtest_filter='FlateModule.DecodeWithSizeLimit:PDFCatalogTest.GetCustomStream:PDFEditTest.BoundedSoftMaskBitmap'
+    --gtest_filter='FlateModule.DecodeWithSizeLimit:PDFCatalogTest.GetCustomStream:PDFEditTest.BoundedSoftMaskBitmap*'
 fi
 
 steps/07-stage.sh

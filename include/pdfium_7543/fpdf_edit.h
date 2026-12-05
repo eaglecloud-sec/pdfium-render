@@ -815,8 +815,8 @@ FPDFImageObj_GetRenderedBitmap(FPDF_DOCUMENT document,
 // Eagle API. Renders an image with an explicit grayscale soft mask at its
 // displayed size. Each edge of the source, mask and output must fit |max_side|.
 // |max_working_bytes| limits an estimate including renderer workspace, both
-// streams, decoder storage and 16 bytes per pixel for the output and both
-// resampling rectangles. See the Eagle README for the accounting formula.
+// streams, uncached mask loading, decoding, resampling and the output bitmap.
+// See the Eagle README for the accounting formula.
 // Returns NULL for unsupported images, exceeded limits or
 // failure. The caller owns the bitmap and must use FPDFBitmap_Destroy().
 // See FPDFImageObj_GetRenderedBitmap() for handles.

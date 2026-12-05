@@ -11,7 +11,7 @@ index fa21e20..f81d52b 100644
      "../core/fpdfapi/parser",
      "../core/fpdfapi/parser:unit_test_support",
 diff --git a/fpdfsdk/fpdf_edit_unittest.cpp b/fpdfsdk/fpdf_edit_unittest.cpp
-index 5f6fb0f..d7fec32 100644
+index 5f6fb0f..95d8adc 100644
 --- a/fpdfsdk/fpdf_edit_unittest.cpp
 +++ b/fpdfsdk/fpdf_edit_unittest.cpp
 @@ -4,7 +4,19 @@
@@ -34,7 +34,7 @@ index 5f6fb0f..d7fec32 100644
  #include "testing/gtest/include/gtest/gtest.h"
 
  using PDFEditTest = TestWithPageModule;
-@@ -62,3 +74,103 @@ TEST_F(PDFEditTest, LineCap) {
+@@ -62,3 +74,170 @@ TEST_F(PDFEditTest, LineCap) {
 
    FPDFPageObj_Destroy(path);
  }
@@ -67,8 +67,10 @@ index 5f6fb0f..d7fec32 100644
 +
 +  constexpr uint64_t kEncoded = sizeof(rgb) + sizeof(alpha);
 +  constexpr uint64_t kRenderWorkspace = 64 * 1024;
++  // Two inputs each need tables and scanlines for both axes.
++  constexpr uint64_t kAxisStorage = 32 * (2 + 2 + 4 + 3 + 1 + 5 + 4 + 3);
 +  constexpr uint64_t kBudget =
-+      kRenderWorkspace + 16 * (4 * 3 + 4 * 3 + 4 * 5) + kEncoded;
++      kRenderWorkspace + 16 * (4 * 3 + 4 * 3 + 4 * 5) + kAxisStorage + kEncoded;
 +  EXPECT_FALSE(render(5, kBudget));  // Opaque image.
 +  base->GetMutableDict()->SetNewFor<CPDF_Reference>("SMask", &doc,
 +                                                    mask->GetObjNum());
@@ -76,6 +78,7 @@ index 5f6fb0f..d7fec32 100644
 +  // The output and both source areas fit; the 4-by-5 intermediate does not.
 +  EXPECT_FALSE(
 +      render(5, kRenderWorkspace + 16 * (4 * 3 + 2 * 2 + 1 * 5) + kEncoded));
++  EXPECT_FALSE(render(5, kBudget - kAxisStorage));
 +  EXPECT_FALSE(render(5, kBudget - 1));
 +  ScopedFPDFBitmap bitmap = render(5, kBudget);
 +  ASSERT_TRUE(bitmap);
@@ -87,13 +90,14 @@ index 5f6fb0f..d7fec32 100644
 +
 +  object.SetImageMatrix(CFX_Matrix(0, 3, 4, 0, 0, 0));
 +  constexpr uint64_t kRotated =
-+      kRenderWorkspace + 16 * (4 * 3 + 3 * 4 + 3 * 5) + kEncoded;
++      kRenderWorkspace + 16 * (4 * 3 + 3 * 4 + 3 * 5) + kAxisStorage + kEncoded;
 +  EXPECT_FALSE(render(5, kRotated - 1));
 +  EXPECT_TRUE(render(5, kRotated));
 +
 +  object.SetImageMatrix(CFX_Matrix(2, 1, 1, 2, 0, 0));
 +  constexpr uint64_t kSheared =
-+      kRenderWorkspace + 16 * (3 * 3 + 5 * 5 + 5 * 5) + kEncoded;
++      kRenderWorkspace + 16 * (3 * 3 + 5 * 5 + 5 * 5) +
++      32 * (2 + 2 + 5 + 5 + 1 + 5 + 5 + 5) + kEncoded;
 +  EXPECT_FALSE(render(5, kSheared - 1));
 +  EXPECT_TRUE(render(5, kSheared));
 +
@@ -138,12 +142,81 @@ index 5f6fb0f..d7fec32 100644
 +  EXPECT_FALSE(render(5, kGray - kRenderWorkspace));
 +  EXPECT_TRUE(render(5, kGray));
 +}
++
++TEST_F(PDFEditTest, BoundedSoftMaskBitmapFile) {
++  static constexpr char kPdf[] = R"PDF(%PDF-1.4
++1 0 obj
++<< /Type /Catalog /Pages 2 0 R >>
++endobj
++2 0 obj
++<< /Type /Pages /Count 1 /Kids [3 0 R] >>
++endobj
++3 0 obj
++<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Resources << /XObject << /I 5 0 R >> >> /Contents 4 0 R >>
++endobj
++4 0 obj
++<< /Length 24 >>
++stream
++q 2 0 0 2 0 0 cm /I Do Q
++endstream
++endobj
++5 0 obj
++<< /Type /XObject /Subtype /Image /Width 2 /Height 2 /BitsPerComponent 8 /ColorSpace /DeviceRGB /SMask 6 0 R /Length 12 >>
++stream
++abcdefghijkl
++endstream
++endobj
++6 0 obj
++<< /Type /XObject /Subtype /Image /Width 2 /Height 2 /BitsPerComponent 8 /ColorSpace /DeviceGray /Length 4 >>
++stream
++abcd
++endstream
++endobj
++xref
++0 7
++0000000000 65535 f
++0000000009 00000 n
++0000000058 00000 n
++0000000115 00000 n
++0000000241 00000 n
++0000000315 00000 n
++0000000483 00000 n
++trailer
++<< /Size 7 /Root 1 0 R >>
++startxref
++630
++%%EOF
++)PDF";
++  ScopedFPDFDocument doc(FPDF_LoadMemDocument(kPdf, sizeof(kPdf) - 1, nullptr));
++  ASSERT_TRUE(doc);
++  ScopedFPDFPage page(FPDF_LoadPage(doc.get(), 0));
++  ASSERT_TRUE(page);
++  FPDF_PAGEOBJECT image = FPDFPage_GetObject(page.get(), 0);
++  ASSERT_TRUE(image);
++  auto* native_doc = CPDFDocumentFromFPDFDocument(doc.get());
++  ASSERT_FALSE(native_doc->GetIndirectObject(6));
++  // Only the output, source pixels, their scanlines and encoded source fit.
++  const uint64_t base_budget = 64 * 1024 + 16 * (4 + 4) + 32 * 8 + 12;
++  EXPECT_FALSE(FPDFImageObj_GetBoundedSoftMaskBitmap(doc.get(), page.get(),
++                                                      image, 2, base_budget));
++  EXPECT_FALSE(native_doc->GetIndirectObject(6));
++  ScopedFPDFBitmap bitmap(FPDFImageObj_GetBoundedSoftMaskBitmap(
++      doc.get(), page.get(), image, 2, base_budget + 2 * sizeof(kPdf)));
++  EXPECT_TRUE(bitmap);
++  EXPECT_TRUE(native_doc->GetIndirectObject(6));
++}
 diff --git a/fpdfsdk/fpdf_editimg.cpp b/fpdfsdk/fpdf_editimg.cpp
-index 80b3732..c569904 100644
+index 80b3732..46dbb57 100644
 --- a/fpdfsdk/fpdf_editimg.cpp
 +++ b/fpdfsdk/fpdf_editimg.cpp
-@@ -23,12 +23,14 @@
+@@ -20,15 +20,20 @@
+ #include "core/fpdfapi/page/cpdf_pageobject.h"
+ #include "core/fpdfapi/parser/cpdf_array.h"
+ #include "core/fpdfapi/parser/cpdf_dictionary.h"
++#include "core/fpdfapi/parser/cpdf_document.h"
  #include "core/fpdfapi/parser/cpdf_name.h"
++#include "core/fpdfapi/parser/cpdf_parser.h"
++#include "core/fpdfapi/parser/cpdf_reference.h"
  #include "core/fpdfapi/parser/cpdf_stream.h"
  #include "core/fpdfapi/parser/cpdf_stream_acc.h"
 +#include "core/fpdfapi/parser/fpdf_parser_decode.h"
@@ -157,7 +230,7 @@ index 80b3732..c569904 100644
  #include "core/fxge/cfx_defaultrenderdevice.h"
  #include "core/fxge/dib/cfx_dibitmap.h"
  #include "fpdfsdk/cpdfsdk_customaccess.h"
-@@ -83,6 +85,117 @@ CPDF_ImageObject* CPDFImageObjectFromFPDFPageObject(
+@@ -83,6 +88,160 @@ CPDF_ImageObject* CPDFImageObjectFromFPDFPageObject(
    return pPageObject ? pPageObject->AsImage() : nullptr;
  }
 
@@ -213,6 +286,16 @@ index 80b3732..c569904 100644
 +    return false;
 +  }
 +
++  // Per axis the AGG weight table is at most 4 * source + 16 * stretch
++  // bytes. Destination scanlines and decoded rows are live at the same time.
++  constexpr uint64_t kAxisBytes = 32;
++  const uint64_t row_bytes =
++      kAxisBytes * (width + height + stretch.width + stretch.height);
++  if (row_bytes > *remaining) {
++    return false;
++  }
++  *remaining -= row_bytes;
++
 +  const ByteString color = dict->GetNameFor("ColorSpace");
 +  if (color != "DeviceGray" &&
 +      (is_mask || (color != "DeviceRGB" && color != "DeviceCMYK"))) {
@@ -264,18 +347,51 @@ index 80b3732..c569904 100644
 +    return false;
 +  }
 +  // FlatePredictorScanlineDecoder retains four rows plus one filter byte.
-+  const uint64_t row_bytes = 4 * static_cast<uint64_t>(*pitch) + 1;
-+  if (row_bytes > *remaining) {
++  const uint64_t predictor_bytes = 4 * static_cast<uint64_t>(*pitch) + 1;
++  if (predictor_bytes > *remaining) {
 +    return false;
 +  }
-+  *remaining -= row_bytes;
++  *remaining -= predictor_bytes;
 +  return true;
++}
++
++RetainPtr<const CPDF_Stream> GetBudgetedSoftMask(CPDF_Document* doc,
++                                               const CPDF_Object& mask,
++                                               uint64_t* remaining) {
++  const auto* ref = mask.AsReference();
++  if (!ref) {
++    return ToStream(pdfium::WrapRetain(&mask));
++  }
++  const uint32_t objnum = ref->GetRefObjNum();
++  if (auto cached = doc->GetIndirectObject(objnum)) {
++    return ToStream(std::move(cached));
++  }
++
++  // ReadStream materializes an uncached stream. Its encoded length cannot
++  // exceed the rest of the source file for a normal, unencrypted object.
++  // Reserve that bound before resolving it. The loaded copy stays in the
++  // document cache, so the decoder's own input is charged separately.
++  const auto* parser = doc->GetParser();
++  if (!parser || parser->GetSecurityHandler()) {
++    return nullptr;
++  }
++  const FX_FILESIZE offset = parser->GetObjectPositionOrZero(objnum);
++  const FX_FILESIZE end = parser->GetDocumentSize();
++  if (offset <= 0 || offset >= end) {
++    return nullptr;
++  }
++  const uint64_t available = static_cast<uint64_t>(end - offset);
++  if (available > *remaining) {
++    return nullptr;
++  }
++  *remaining -= available;
++  return ToStream(doc->GetOrParseIndirectObject(objnum));
 +}
 +
  bool LoadJpegHelper(FPDF_PAGE* pages,
                      int count,
                      FPDF_PAGEOBJECT image_object,
-@@ -315,8 +428,7 @@ FPDFImageObj_GetRenderedBitmap(FPDF_DOCUMENT document,
+@@ -315,8 +474,7 @@ FPDFImageObj_GetRenderedBitmap(FPDF_DOCUMENT document,
 
    // Create |result_bitmap|.
    const CFX_Matrix& image_matrix = image->matrix();
@@ -285,7 +401,7 @@ index 80b3732..c569904 100644
    auto result_bitmap = pdfium::MakeRetain<CFX_DIBitmap>();
    if (!result_bitmap->Create(static_cast<int>(output_width),
                               static_cast<int>(output_height),
-@@ -371,6 +483,51 @@ FPDFImageObj_GetRenderedBitmap(FPDF_DOCUMENT document,
+@@ -371,6 +529,55 @@ FPDFImageObj_GetRenderedBitmap(FPDF_DOCUMENT document,
    return FPDFBitmapFromCFXDIBitmap(result_bitmap.Leak());
  }
 
@@ -310,9 +426,9 @@ index 80b3732..c569904 100644
 +    return nullptr;
 +  }
 +  const auto stream = image->GetStream();
-+  const auto mask = stream ? stream->GetDict()->GetStreamFor("SMask") : nullptr;
++  const auto mask_obj = stream ? stream->GetDict()->GetObjectFor("SMask") : nullptr;
 +  // Clip paths and transfer functions can render additional PDF resources.
-+  if (!mask || obj->clip_path().HasRef() || obj->general_state().GetTR()) {
++  if (!mask_obj || obj->clip_path().HasRef() || obj->general_state().GetTR()) {
 +    return nullptr;
 +  }
 +
@@ -327,8 +443,12 @@ index 80b3732..c569904 100644
 +  const auto output = CFX_SizeF(width, height).As<int>();
 +  const CFX_Size stretch = GetResamplingBounds(matrix, output);
 +  if (!ChargeImageArea(output.width, output.height, &max_working_bytes) ||
-+      !AdmitImageStream(*stream, false, stretch, max_side, &max_working_bytes) ||
-+      !AdmitImageStream(*mask, true, stretch, max_side, &max_working_bytes)) {
++      !AdmitImageStream(*stream, false, stretch, max_side, &max_working_bytes)) {
++    return nullptr;
++  }
++  const auto mask = GetBudgetedSoftMask(doc, *mask_obj, &max_working_bytes);
++  if (!mask || !AdmitImageStream(*mask, true, stretch, max_side,
++                                 &max_working_bytes)) {
 +    return nullptr;
 +  }
 +  return FPDFImageObj_GetRenderedBitmap(document, page, image_object);
@@ -350,7 +470,7 @@ index b0da1f2..a783ac0 100644
      CHK(FPDFImageObj_GetImageDataDecoded);
      CHK(FPDFImageObj_GetImageDataRaw);
 diff --git a/public/fpdf_edit.h b/public/fpdf_edit.h
-index 0f3c4c5..cb5cc77 100644
+index 0f3c4c5..e1a84d0 100644
 --- a/public/fpdf_edit.h
 +++ b/public/fpdf_edit.h
 @@ -812,6 +812,21 @@ FPDFImageObj_GetRenderedBitmap(FPDF_DOCUMENT document,
@@ -360,8 +480,8 @@ index 0f3c4c5..cb5cc77 100644
 +// Eagle API. Renders an image with an explicit grayscale soft mask at its
 +// displayed size. Each edge of the source, mask and output must fit |max_side|.
 +// |max_working_bytes| limits an estimate including renderer workspace, both
-+// streams, decoder storage and 16 bytes per pixel for the output and both
-+// resampling rectangles. See the Eagle README for the accounting formula.
++// streams, uncached mask loading, decoding, resampling and the output bitmap.
++// See the Eagle README for the accounting formula.
 +// Returns NULL for unsupported images, exceeded limits or
 +// failure. The caller owns the bitmap and must use FPDFBitmap_Destroy().
 +// See FPDFImageObj_GetRenderedBitmap() for handles.
