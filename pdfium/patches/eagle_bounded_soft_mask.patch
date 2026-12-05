@@ -11,7 +11,7 @@ index fa21e20..f81d52b 100644
      "../core/fpdfapi/parser",
      "../core/fpdfapi/parser:unit_test_support",
 diff --git a/fpdfsdk/fpdf_edit_unittest.cpp b/fpdfsdk/fpdf_edit_unittest.cpp
-index 5f6fb0f..cd3ca23 100644
+index 5f6fb0f..26b270b 100644
 --- a/fpdfsdk/fpdf_edit_unittest.cpp
 +++ b/fpdfsdk/fpdf_edit_unittest.cpp
 @@ -4,7 +4,18 @@
@@ -33,7 +33,7 @@ index 5f6fb0f..cd3ca23 100644
  #include "testing/gtest/include/gtest/gtest.h"
 
  using PDFEditTest = TestWithPageModule;
-@@ -62,3 +73,73 @@ TEST_F(PDFEditTest, LineCap) {
+@@ -62,3 +73,86 @@ TEST_F(PDFEditTest, LineCap) {
 
    FPDFPageObj_Destroy(path);
  }
@@ -102,13 +102,26 @@ index 5f6fb0f..cd3ca23 100644
 +  params->SetNewFor<CPDF_Number>("Columns", 2);
 +  params->SetNewFor<CPDF_Number>("Colors", 3);
 +  object.SetImageMatrix(CFX_Matrix(4, 0, 0, 3, 0, 0));
++  constexpr uint64_t kDecoder = 64 * 1024;
 +  constexpr uint64_t kPredicted =
-+      kBudget - sizeof(rgb) + sizeof(kFlateRgb) + 4 * 6 + 1;
++      kBudget - sizeof(rgb) + sizeof(kFlateRgb) + kDecoder + 4 * 6 + 1;
 +  EXPECT_FALSE(render(5, kPredicted - 1));
 +  EXPECT_TRUE(render(5, kPredicted));
++
++  // An ordinary Flate soft mask needs its own inflate state and window.
++  const uint8_t kFlateAlpha[] = {
++      0x78, 0x9c, 0x63, 0x60, 0x68, 0xf8,
++      0xff, 0x1f, 0x00, 0x04, 0x82, 0x02,
++      0x7f};
++  mask->SetData(kFlateAlpha);
++  mask->GetMutableDict()->SetNewFor<CPDF_Name>("Filter", "FlateDecode");
++  constexpr uint64_t kBothFlate =
++      kPredicted - sizeof(alpha) + sizeof(kFlateAlpha) + kDecoder;
++  EXPECT_FALSE(render(5, kBothFlate - 1));
++  EXPECT_TRUE(render(5, kBothFlate));
 +}
 diff --git a/fpdfsdk/fpdf_editimg.cpp b/fpdfsdk/fpdf_editimg.cpp
-index 80b3732..bf7ae89 100644
+index 80b3732..e718832 100644
 --- a/fpdfsdk/fpdf_editimg.cpp
 +++ b/fpdfsdk/fpdf_editimg.cpp
 @@ -23,12 +23,14 @@
@@ -126,7 +139,7 @@ index 80b3732..bf7ae89 100644
  #include "core/fxge/cfx_defaultrenderdevice.h"
  #include "core/fxge/dib/cfx_dibitmap.h"
  #include "fpdfsdk/cpdfsdk_customaccess.h"
-@@ -83,6 +85,111 @@ CPDF_ImageObject* CPDFImageObjectFromFPDFPageObject(
+@@ -83,6 +85,117 @@ CPDF_ImageObject* CPDFImageObjectFromFPDFPageObject(
    return pPageObject ? pPageObject->AsImage() : nullptr;
  }
 
@@ -210,6 +223,12 @@ index 80b3732..bf7ae89 100644
 +  if (filter != "FlateDecode" && filter != "Fl") {
 +    return false;
 +  }
++  // Per stream: a 32 KiB inflate window, decoder state and allocation overhead.
++  constexpr uint64_t kFlateWorkingBytes = 64 * 1024;
++  if (*remaining < kFlateWorkingBytes) {
++    return false;
++  }
++  *remaining -= kFlateWorkingBytes;
 +  const auto* predictor = params ? params->AsDictionary() : nullptr;
 +  if (!predictor || predictor->GetIntegerFor("Predictor", 1) == 1) {
 +    return true;
@@ -238,7 +257,7 @@ index 80b3732..bf7ae89 100644
  bool LoadJpegHelper(FPDF_PAGE* pages,
                      int count,
                      FPDF_PAGEOBJECT image_object,
-@@ -315,8 +422,7 @@ FPDFImageObj_GetRenderedBitmap(FPDF_DOCUMENT document,
+@@ -315,8 +428,7 @@ FPDFImageObj_GetRenderedBitmap(FPDF_DOCUMENT document,
 
    // Create |result_bitmap|.
    const CFX_Matrix& image_matrix = image->matrix();
@@ -248,7 +267,7 @@ index 80b3732..bf7ae89 100644
    auto result_bitmap = pdfium::MakeRetain<CFX_DIBitmap>();
    if (!result_bitmap->Create(static_cast<int>(output_width),
                               static_cast<int>(output_height),
-@@ -371,6 +477,43 @@ FPDFImageObj_GetRenderedBitmap(FPDF_DOCUMENT document,
+@@ -371,6 +483,43 @@ FPDFImageObj_GetRenderedBitmap(FPDF_DOCUMENT document,
    return FPDFBitmapFromCFXDIBitmap(result_bitmap.Leak());
  }
 
@@ -305,7 +324,7 @@ index b0da1f2..a783ac0 100644
      CHK(FPDFImageObj_GetImageDataDecoded);
      CHK(FPDFImageObj_GetImageDataRaw);
 diff --git a/public/fpdf_edit.h b/public/fpdf_edit.h
-index 0f3c4c5..a914bbf 100644
+index 0f3c4c5..6237e3c 100644
 --- a/public/fpdf_edit.h
 +++ b/public/fpdf_edit.h
 @@ -812,6 +812,20 @@ FPDFImageObj_GetRenderedBitmap(FPDF_DOCUMENT document,
@@ -314,7 +333,7 @@ index 0f3c4c5..a914bbf 100644
 
 +// Eagle API. Renders an image with an explicit grayscale soft mask at its
 +// displayed size. Each edge of the source, mask and output must fit |max_side|.
-+// |max_working_bytes| covers both encoded streams, Flate predictor rows and
++// |max_working_bytes| covers both encoded streams, Flate decoder storage and
 +// 16 bytes per pixel for the output and both resampling rectangles (see the
 +// Eagle README). Returns NULL for unsupported images, exceeded limits or
 +// failure. The caller owns the bitmap and must use FPDFBitmap_Destroy().

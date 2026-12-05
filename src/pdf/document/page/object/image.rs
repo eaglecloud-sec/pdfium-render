@@ -280,7 +280,7 @@ impl<'a> PdfPageImageObject<'a> {
 
     /// Renders an image with an explicit grayscale soft mask at its displayed size.
     /// Each edge of the source image, mask and output must fit `max_side`.
-    /// `max_working_bytes` covers both encoded streams, Flate predictor rows and 16 bytes
+    /// `max_working_bytes` covers both encoded streams, Flate decoder storage and 16 bytes
     /// per pixel for the output and the resampling bounds, including intermediate images.
     /// Raw and single Flate streams are supported.
     /// Returns `None` when the image is unsupported, exceeds either limit, cannot
