@@ -4859,6 +4859,30 @@ impl PdfiumLibraryBindings for StaticPdfiumBindings {
         )
     }
 
+    #[cfg(all(feature = "pdfium_eagle_jpeg", not(target_arch = "wasm32")))]
+    #[inline]
+    #[allow(non_snake_case)]
+    unsafe fn FPDFImageObj_GetBoundedOriginalJpeg(
+        &self,
+        image_object: FPDF_PAGEOBJECT,
+        max_bytes: c_ulong,
+        buffer: *mut c_void,
+        buflen: c_ulong,
+        width: *mut u32,
+        height: *mut u32,
+        components: *mut u32,
+    ) -> c_ulong {
+        crate::bindgen::FPDFImageObj_GetBoundedOriginalJpeg(
+            image_object,
+            max_bytes,
+            buffer,
+            buflen,
+            width,
+            height,
+            components,
+        )
+    }
+
     #[inline]
     #[allow(non_snake_case)]
     unsafe fn FPDFImageObj_GetImageDataDecoded(

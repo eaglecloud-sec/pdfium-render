@@ -1686,6 +1686,18 @@ unsafe extern "C" {
     ) -> FPDF_BITMAP;
 }
 unsafe extern "C" {
+    #[doc = "Eagle extension. Queries or copies a bounded original JPEG without decoding."]
+    pub fn FPDFImageObj_GetBoundedOriginalJpeg(
+        image_object: FPDF_PAGEOBJECT,
+        max_bytes: ::std::os::raw::c_ulong,
+        buffer: *mut ::std::os::raw::c_void,
+        buflen: ::std::os::raw::c_ulong,
+        width: *mut u32,
+        height: *mut u32,
+        components: *mut u32,
+    ) -> ::std::os::raw::c_ulong;
+}
+unsafe extern "C" {
     #[doc = " Get the decoded image data of |image_object|. The decoded data is the\n uncompressed image data, i.e. the raw image data after having all filters\n applied. |buffer| is only modified if |buflen| is longer than the length of\n the decoded image data.\n\n   image_object - handle to an image object.\n   buffer       - buffer for holding the decoded image data.\n   buflen       - length of the buffer in bytes.\n\n Returns the length of the decoded image data."]
     pub fn FPDFImageObj_GetImageDataDecoded(
         image_object: FPDF_PAGEOBJECT,

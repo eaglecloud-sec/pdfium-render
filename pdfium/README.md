@@ -45,6 +45,22 @@ charge four scanlines plus one filter byte. Other encodings, clip paths
 and transfer functions are skipped. Unsupported images, exceeded limits and
 missing exports in older dynamic libraries yield `None`.
 
+`eagle_bounded_original_jpeg.patch` adds
+`FPDFImageObj_GetBoundedOriginalJpeg()`. The optional Rust feature
+`pdfium_eagle_jpeg` exposes `get_bounded_original_jpeg(max_bytes, max_side,
+max_pixels)`. It accepts direct 8-bit DeviceRGB/DeviceGray images with a single
+DCTDecode filter and no Decode, DecodeParms, image masks or soft masks.
+Unsupported images, exceeded limits, allocation/read failures and missing
+exports in older dynamic libraries return `None`.
+
+The size query never loads the stream. The wrapper checks dimensions before
+allocating, and copying can temporarily retain two encoded buffers of at most
+`max_bytes` each. No bitmap or decoded pixels are allocated. Returned dimensions
+and component count describe the PDF dictionary; callers must check JPEG
+headers and color/orientation metadata before forwarding the bytes to another
+decoder. The native build tests cover the copy contract, lower byte limits,
+unsupported metadata and filter chains.
+
 ## Build and release
 
 Native artifacts are built from the private `scanlib-client` repository so
