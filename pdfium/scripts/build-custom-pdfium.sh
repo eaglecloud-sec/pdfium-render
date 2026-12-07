@@ -122,8 +122,11 @@ if [[ "$TARGET_OS" == "win" ]]; then
 fi
 
 steps/03-patch.sh
-git -C "$PDFium_SOURCE_DIR" apply --check "${CUSTOM_PATCHES[@]}"
-git -C "$PDFium_SOURCE_DIR" apply "${CUSTOM_PATCHES[@]}"
+# Later patches extend APIs introduced by earlier patches.
+for patch in "${CUSTOM_PATCHES[@]}"; do
+  git -C "$PDFium_SOURCE_DIR" apply --check "$patch"
+  git -C "$PDFium_SOURCE_DIR" apply "$patch"
+done
 if [[ "$TARGET_OS" == "linux" ]]; then
   pushd "$PDFium_SOURCE_DIR" >/dev/null
   build/install-build-deps.sh --no-prompt
