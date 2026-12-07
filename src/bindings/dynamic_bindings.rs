@@ -2270,6 +2270,16 @@ pub(crate) struct DynamicPdfiumBindings {
         page: FPDF_PAGE,
         image_object: FPDF_PAGEOBJECT,
     ) -> FPDF_BITMAP,
+    #[cfg(all(feature = "pdfium_eagle_mask", not(target_arch = "wasm32")))]
+    extern_FPDFImageObj_GetBoundedSoftMaskBitmap: Option<
+        unsafe extern "C" fn(
+            document: FPDF_DOCUMENT,
+            page: FPDF_PAGE,
+            image_object: FPDF_PAGEOBJECT,
+            max_side: u32,
+            max_working_bytes: u64,
+        ) -> FPDF_BITMAP,
+    >,
     extern_FPDFImageObj_GetImageDataDecoded: unsafe extern "C" fn(
         image_object: FPDF_PAGEOBJECT,
         buffer: *mut c_void,
@@ -3759,6 +3769,13 @@ impl DynamicPdfiumBindings {
                 &library,
                 "FPDFImageObj_GetRenderedBitmap",
             )?),
+            #[cfg(all(feature = "pdfium_eagle_mask", not(target_arch = "wasm32")))]
+            extern_FPDFImageObj_GetBoundedSoftMaskBitmap: Self::bind(
+                &library,
+                "FPDFImageObj_GetBoundedSoftMaskBitmap",
+            )
+            .ok()
+            .map(|symbol| *symbol),
             extern_FPDFImageObj_GetImageDataDecoded: *(Self::bind(
                 &library,
                 "FPDFImageObj_GetImageDataDecoded",
@@ -8748,6 +8765,23 @@ impl PdfiumLibraryBindings for DynamicPdfiumBindings {
         image_object: FPDF_PAGEOBJECT,
     ) -> FPDF_BITMAP {
         (self.extern_FPDFImageObj_GetRenderedBitmap)(document, page, image_object)
+    }
+
+    #[cfg(all(feature = "pdfium_eagle_mask", not(target_arch = "wasm32")))]
+    #[inline]
+    #[allow(non_snake_case)]
+    unsafe fn FPDFImageObj_GetBoundedSoftMaskBitmap(
+        &self,
+        document: FPDF_DOCUMENT,
+        page: FPDF_PAGE,
+        image_object: FPDF_PAGEOBJECT,
+        max_side: u32,
+        max_working_bytes: u64,
+    ) -> FPDF_BITMAP {
+        match self.extern_FPDFImageObj_GetBoundedSoftMaskBitmap {
+            Some(render) => render(document, page, image_object, max_side, max_working_bytes),
+            None => std::ptr::null_mut(),
+        }
     }
 
     #[inline]

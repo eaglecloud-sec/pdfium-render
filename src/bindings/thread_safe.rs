@@ -5161,6 +5161,27 @@ impl<T: PdfiumLibraryBindings> PdfiumLibraryBindings for ThreadSafePdfiumBinding
             .FPDFImageObj_GetRenderedBitmap(document, page, image_object)
     }
 
+    #[cfg(all(feature = "pdfium_eagle_mask", not(target_arch = "wasm32")))]
+    #[inline]
+    #[allow(non_snake_case)]
+    unsafe fn FPDFImageObj_GetBoundedSoftMaskBitmap(
+        &self,
+        document: FPDF_DOCUMENT,
+        page: FPDF_PAGE,
+        image_object: FPDF_PAGEOBJECT,
+        max_side: u32,
+        max_working_bytes: u64,
+    ) -> FPDF_BITMAP {
+        let _lock = PdfiumThreadMarshall::lock();
+        self.bindings.FPDFImageObj_GetBoundedSoftMaskBitmap(
+            document,
+            page,
+            image_object,
+            max_side,
+            max_working_bytes,
+        )
+    }
+
     #[inline]
     #[allow(non_snake_case)]
     unsafe fn FPDFImageObj_GetImageDataDecoded(
@@ -6014,5 +6035,45 @@ impl<T: PdfiumLibraryBindings> PdfiumLibraryBindings for ThreadSafePdfiumBinding
     ) -> FPDF_BOOL {
         let _lock = PdfiumThreadMarshall::lock();
         self.bindings.FPDFCatalog_SetLanguage(document, language)
+    }
+}
+
+#[cfg(all(test, feature = "pdfium_eagle_mask", not(target_arch = "wasm32")))]
+mod tests {
+    use super::PdfiumThreadMarshall;
+    use crate::pdfium::PdfiumLibraryBindingsAccessor;
+    use crate::utils::test::test_bind_to_pdfium;
+    use std::ptr::null_mut;
+    use std::sync::mpsc::{sync_channel, RecvTimeoutError};
+    use std::time::Duration;
+
+    #[test]
+    fn bounded_soft_mask_uses_shared_lock() {
+        let pdfium = test_bind_to_pdfium();
+        let bindings = pdfium.bindings();
+        let guard = PdfiumThreadMarshall::lock();
+        let (started, ready) = sync_channel(0);
+        let (finished, result) = sync_channel(1);
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                started.send(()).unwrap();
+                // The native method accepts null handles and returns null.
+                let bitmap = unsafe {
+                    bindings.FPDFImageObj_GetBoundedSoftMaskBitmap(
+                        null_mut(),
+                        null_mut(),
+                        null_mut(),
+                        1,
+                        16,
+                    )
+                };
+                finished.send(bitmap.is_null()).unwrap();
+            });
+            ready.recv().unwrap();
+            let while_locked = result.recv_timeout(Duration::from_millis(100));
+            drop(guard);
+            assert_eq!(while_locked, Err(RecvTimeoutError::Timeout));
+            assert!(result.recv_timeout(Duration::from_secs(5)).unwrap());
+        });
     }
 }
