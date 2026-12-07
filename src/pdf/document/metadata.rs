@@ -24,6 +24,14 @@ pub enum PdfDocumentMetadataTagType {
     ModificationDate,
 }
 
+/// Result of reading a custom Info entry with a caller-supplied byte limit.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PdfMetadataValue {
+    Value(String),
+    TooLarge,
+    Invalid,
+}
+
 /// A single metadata tag in a [PdfDocument].
 #[derive(Debug, Clone, PartialEq)]
 pub struct PdfDocumentMetadataTag {
@@ -131,6 +139,53 @@ impl<'a> PdfMetadata<'a> {
     }
 
     #[inline]
+    /// Reads an arbitrary key from the current document's Info dictionary.
+    /// `max_bytes` limits the UTF-16LE buffer, including the trailing NUL.
+    /// PDFium represents absent and empty values as an empty string. The UTF-16 read
+    /// buffer never exceeds `max_bytes`; UTF-8 output may require more bytes.
+    pub fn get_custom(&self, tag: &str, max_bytes: usize) -> PdfMetadataValue {
+        if tag.as_bytes().contains(&0) {
+            return PdfMetadataValue::Invalid;
+        }
+        let length = unsafe {
+            self.bindings()
+                .FPDF_GetMetaText(self.document_handle, tag, std::ptr::null_mut(), 0)
+        };
+        if length == 0 {
+            return PdfMetadataValue::Value(String::new());
+        }
+        let size = match usize::try_from(length) {
+            Ok(size) if size <= max_bytes => size,
+            _ => return PdfMetadataValue::TooLarge,
+        };
+        if size < 2 || size % 2 != 0 {
+            return PdfMetadataValue::Invalid;
+        }
+        let mut buffer = Vec::new();
+        if buffer.try_reserve_exact(size).is_err() {
+            return PdfMetadataValue::Invalid;
+        }
+        buffer.resize(size, 0);
+        let actual = unsafe {
+            self.bindings().FPDF_GetMetaText(
+                self.document_handle,
+                tag,
+                buffer.as_mut_ptr().cast(),
+                length,
+            )
+        };
+        if actual != length || buffer[size - 2..] != [0, 0] {
+            return PdfMetadataValue::Invalid;
+        }
+        if size == 2 {
+            return PdfMetadataValue::Value(String::new());
+        }
+        match get_string_from_pdfium_utf16le_bytes(buffer) {
+            Some(value) => PdfMetadataValue::Value(value),
+            None => PdfMetadataValue::Invalid,
+        }
+    }
+
     fn get_raw_metadata_tag(&self, tag: &str) -> Option<String> {
         // Retrieving the tag text from Pdfium is a two-step operation. First, we call
         // FPDF_GetMetaText() with a null buffer; this will retrieve the length of
@@ -171,6 +226,62 @@ impl<'a> PdfMetadata<'a> {
     #[inline]
     pub fn iter(&self) -> Iter<'_, PdfDocumentMetadataTag> {
         self.tags.iter()
+    }
+}
+
+#[cfg(test)]
+mod custom_metadata_tests {
+    use super::PdfMetadataValue;
+
+    #[test]
+    fn current_info_values_respect_byte_limit() {
+        let pdfium = crate::utils::test::test_bind_to_pdfium();
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [] /Count 0 >>",
+            "<< /Custom (true) /Empty () /Unicode <FEFF4E2D6587> /Long (false) /Expanded <FEFF4E2D65876D4B8BD5> >>",
+        ];
+        let mut pdf = String::from("%PDF-1.7\n");
+        let mut offsets = Vec::new();
+        for (i, object) in objects.iter().enumerate() {
+            offsets.push(pdf.len());
+            pdf.push_str(&format!("{} 0 obj\n{}\nendobj\n", i + 1, object));
+        }
+        let xref = pdf.len();
+        pdf.push_str("xref\n0 4\n0000000000 65535 f \n");
+        for offset in offsets {
+            pdf.push_str(&format!("{offset:010} 00000 n \n"));
+        }
+        pdf.push_str(&format!(
+            "trailer\n<< /Size 4 /Root 1 0 R /Info 3 0 R >>\nstartxref\n{xref}\n%%EOF\n"
+        ));
+        let doc = pdfium
+            .load_pdf_from_byte_vec(pdf.into_bytes(), None)
+            .unwrap();
+        let info = doc.metadata();
+        assert_eq!(
+            info.get_custom("Custom", 10),
+            PdfMetadataValue::Value("true".into())
+        );
+        assert_eq!(info.get_custom("Custom", 9), PdfMetadataValue::TooLarge);
+        assert_eq!(info.get_custom("Long", 10), PdfMetadataValue::TooLarge);
+        assert_eq!(
+            info.get_custom("Empty", 2),
+            PdfMetadataValue::Value(String::new())
+        );
+        assert_eq!(
+            info.get_custom("Unicode", 6),
+            PdfMetadataValue::Value("中文".into())
+        );
+        assert_eq!(
+            info.get_custom("Missing", 2),
+            PdfMetadataValue::Value(String::new())
+        );
+        assert_eq!(
+            info.get_custom("Expanded", 10),
+            PdfMetadataValue::Value("中文测试".into())
+        );
+        assert_eq!(info.get_custom("Custom\0", 12), PdfMetadataValue::Invalid);
     }
 }
 
