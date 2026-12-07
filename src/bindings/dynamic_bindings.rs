@@ -2280,6 +2280,18 @@ pub(crate) struct DynamicPdfiumBindings {
             max_working_bytes: u64,
         ) -> FPDF_BITMAP,
     >,
+    #[cfg(all(feature = "pdfium_eagle_jpeg", not(target_arch = "wasm32")))]
+    extern_FPDFImageObj_GetBoundedOriginalJpeg: Option<
+        unsafe extern "C" fn(
+            image_object: FPDF_PAGEOBJECT,
+            max_bytes: c_ulong,
+            buffer: *mut c_void,
+            buflen: c_ulong,
+            width: *mut u32,
+            height: *mut u32,
+            components: *mut u32,
+        ) -> c_ulong,
+    >,
     extern_FPDFImageObj_GetImageDataDecoded: unsafe extern "C" fn(
         image_object: FPDF_PAGEOBJECT,
         buffer: *mut c_void,
@@ -3773,6 +3785,13 @@ impl DynamicPdfiumBindings {
             extern_FPDFImageObj_GetBoundedSoftMaskBitmap: Self::bind(
                 &library,
                 "FPDFImageObj_GetBoundedSoftMaskBitmap",
+            )
+            .ok()
+            .map(|symbol| *symbol),
+            #[cfg(all(feature = "pdfium_eagle_jpeg", not(target_arch = "wasm32")))]
+            extern_FPDFImageObj_GetBoundedOriginalJpeg: Self::bind(
+                &library,
+                "FPDFImageObj_GetBoundedOriginalJpeg",
             )
             .ok()
             .map(|symbol| *symbol),
@@ -8781,6 +8800,33 @@ impl PdfiumLibraryBindings for DynamicPdfiumBindings {
         match self.extern_FPDFImageObj_GetBoundedSoftMaskBitmap {
             Some(render) => render(document, page, image_object, max_side, max_working_bytes),
             None => std::ptr::null_mut(),
+        }
+    }
+
+    #[cfg(all(feature = "pdfium_eagle_jpeg", not(target_arch = "wasm32")))]
+    #[inline]
+    #[allow(non_snake_case)]
+    unsafe fn FPDFImageObj_GetBoundedOriginalJpeg(
+        &self,
+        image_object: FPDF_PAGEOBJECT,
+        max_bytes: c_ulong,
+        buffer: *mut c_void,
+        buflen: c_ulong,
+        width: *mut u32,
+        height: *mut u32,
+        components: *mut u32,
+    ) -> c_ulong {
+        match self.extern_FPDFImageObj_GetBoundedOriginalJpeg {
+            Some(copy) => copy(
+                image_object,
+                max_bytes,
+                buffer,
+                buflen,
+                width,
+                height,
+                components,
+            ),
+            None => 0,
         }
     }
 

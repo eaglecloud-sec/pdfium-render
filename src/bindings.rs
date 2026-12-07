@@ -8903,6 +8903,21 @@ pub trait PdfiumLibraryBindings: Send + Sync {
         max_working_bytes: u64,
     ) -> FPDF_BITMAP;
 
+    /// Queries or copies a bounded, untransformed JPEG stream. See the Eagle
+    /// extension contract in `fpdf_edit.h`. Missing dynamic symbols return zero.
+    #[cfg(all(feature = "pdfium_eagle_jpeg", not(target_arch = "wasm32")))]
+    #[allow(non_snake_case)]
+    unsafe fn FPDFImageObj_GetBoundedOriginalJpeg(
+        &self,
+        image_object: FPDF_PAGEOBJECT,
+        max_bytes: c_ulong,
+        buffer: *mut c_void,
+        buflen: c_ulong,
+        width: *mut u32,
+        height: *mut u32,
+        components: *mut u32,
+    ) -> c_ulong;
+
     /// Gets the decoded image data of `image_object`. The decoded data is the uncompressed
     /// image data, i.e. the raw image data after having all filters applied. `buffer` is
     /// only modified if `buflen` is longer than the length of the decoded image data.

@@ -5182,6 +5182,31 @@ impl<T: PdfiumLibraryBindings> PdfiumLibraryBindings for ThreadSafePdfiumBinding
         )
     }
 
+    #[cfg(all(feature = "pdfium_eagle_jpeg", not(target_arch = "wasm32")))]
+    #[inline]
+    #[allow(non_snake_case)]
+    unsafe fn FPDFImageObj_GetBoundedOriginalJpeg(
+        &self,
+        image_object: FPDF_PAGEOBJECT,
+        max_bytes: c_ulong,
+        buffer: *mut c_void,
+        buflen: c_ulong,
+        width: *mut u32,
+        height: *mut u32,
+        components: *mut u32,
+    ) -> c_ulong {
+        let _lock = PdfiumThreadMarshall::lock();
+        self.bindings.FPDFImageObj_GetBoundedOriginalJpeg(
+            image_object,
+            max_bytes,
+            buffer,
+            buflen,
+            width,
+            height,
+            components,
+        )
+    }
+
     #[inline]
     #[allow(non_snake_case)]
     unsafe fn FPDFImageObj_GetImageDataDecoded(
@@ -6046,6 +6071,39 @@ mod tests {
     use std::ptr::null_mut;
     use std::sync::mpsc::{sync_channel, RecvTimeoutError};
     use std::time::Duration;
+
+    #[cfg(feature = "pdfium_eagle_jpeg")]
+    #[test]
+    fn bounded_original_jpeg_uses_shared_lock() {
+        let pdfium = test_bind_to_pdfium();
+        let bindings = pdfium.bindings();
+        let guard = PdfiumThreadMarshall::lock();
+        let (started, ready) = sync_channel(0);
+        let (finished, result) = sync_channel(1);
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                started.send(()).unwrap();
+                let (mut width, mut height, mut components) = (0, 0, 0);
+                let length = unsafe {
+                    bindings.FPDFImageObj_GetBoundedOriginalJpeg(
+                        null_mut(),
+                        1,
+                        null_mut(),
+                        0,
+                        &mut width,
+                        &mut height,
+                        &mut components,
+                    )
+                };
+                finished.send(length).unwrap();
+            });
+            ready.recv().unwrap();
+            let while_locked = result.recv_timeout(Duration::from_millis(100));
+            drop(guard);
+            assert_eq!(while_locked, Err(RecvTimeoutError::Timeout));
+            assert_eq!(result.recv_timeout(Duration::from_secs(5)).unwrap(), 0);
+        });
+    }
 
     #[test]
     fn bounded_soft_mask_uses_shared_lock() {

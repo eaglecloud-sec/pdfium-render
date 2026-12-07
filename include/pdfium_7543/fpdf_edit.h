@@ -827,6 +827,27 @@ FPDFImageObj_GetBoundedSoftMaskBitmap(FPDF_DOCUMENT document,
                                       uint32_t max_side,
                                       uint64_t max_working_bytes);
 
+// Eagle extension. Copies the original encoded bytes of a direct, 8-bit
+// DeviceGray/DeviceRGB image using only DCTDecode, without PDF masks or Decode
+// parameters. This does not validate the JPEG headers; the caller must do so.
+// max_bytes caps the stream size before loading. With buffer == NULL this is an
+// query without loading the stream. Otherwise buflen must fit the whole stream.
+// Data is copied directly into the caller buffer without another encoded buffer.
+// On read failure, buffer contents are unspecified and must be discarded.
+// No decoding or bitmap allocation occurs.
+// Returns the encoded size and intrinsic width/height/components (1 or 3), or 0
+// on unsupported input, exceeded limits, insufficient buffer or a read failure.
+// Output pointers must be non-NULL. Non-NULL outputs are zeroed on rejection
+// when all three output pointers are provided. The caller owns the buffer.
+FPDF_EXPORT unsigned long FPDF_CALLCONV
+FPDFImageObj_GetBoundedOriginalJpeg(FPDF_PAGEOBJECT image_object,
+                                    unsigned long max_bytes,
+                                    void* buffer,
+                                    unsigned long buflen,
+                                    unsigned int* width,
+                                    unsigned int* height,
+                                    unsigned int* components);
+
 // Get the decoded image data of |image_object|. The decoded data is the
 // uncompressed image data, i.e. the raw image data after having all filters
 // applied. |buffer| is only modified if |buflen| is longer than the length of

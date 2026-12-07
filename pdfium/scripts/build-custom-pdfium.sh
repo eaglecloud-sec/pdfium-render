@@ -17,6 +17,7 @@ DEPOT_TOOLS_REVISION="3d401c263f5b4ee534eacf967ac7234f7c4ee029"
 CUSTOM_PATCHES=(
   "$WRAPPER_ROOT/pdfium/patches/eagle_catalog_custom_stream.patch"
   "$WRAPPER_ROOT/pdfium/patches/eagle_bounded_soft_mask.patch"
+  "$WRAPPER_ROOT/pdfium/patches/eagle_bounded_original_jpeg.patch"
 )
 DEPOT_TOOLS_WINDOWS_PATCH="$WRAPPER_ROOT/pdfium/patches/depot_tools_windows_gsutil_cleanup.patch"
 
@@ -121,8 +122,11 @@ if [[ "$TARGET_OS" == "win" ]]; then
 fi
 
 steps/03-patch.sh
-git -C "$PDFium_SOURCE_DIR" apply --check "${CUSTOM_PATCHES[@]}"
-git -C "$PDFium_SOURCE_DIR" apply "${CUSTOM_PATCHES[@]}"
+# Later patches extend APIs introduced by earlier patches.
+for patch in "${CUSTOM_PATCHES[@]}"; do
+  git -C "$PDFium_SOURCE_DIR" apply --check "$patch"
+  git -C "$PDFium_SOURCE_DIR" apply "$patch"
+done
 if [[ "$TARGET_OS" == "linux" ]]; then
   pushd "$PDFium_SOURCE_DIR" >/dev/null
   build/install-build-deps.sh --no-prompt
@@ -138,7 +142,7 @@ steps/06-build.sh
 if [[ "$TARGET_OS:$TARGET_CPU" == "linux:x64" ]]; then
   ninja -C "$PDFium_BUILD_DIR" pdfium_unittests
   "$PDFium_BUILD_DIR/pdfium_unittests" \
-    --gtest_filter='FlateModule.DecodeWithSizeLimit:PDFCatalogTest.GetCustomStream:PDFEditTest.BoundedSoftMaskBitmap*'
+    --gtest_filter='FlateModule.DecodeWithSizeLimit:PDFCatalogTest.GetCustomStream:PDFEditTest.BoundedSoftMaskBitmap*:PDFEditTest.BoundedOriginalJpeg*'
 fi
 
 steps/07-stage.sh

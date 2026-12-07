@@ -17,6 +17,15 @@ use crate::pdf::points::PdfPoints;
 use crate::pdfium::PdfiumLibraryBindingsAccessor;
 use crate::utils::mem::create_byte_buffer;
 use crate::{create_transform_getters, create_transform_setters};
+#[cfg(all(feature = "pdfium_eagle_jpeg", not(target_arch = "wasm32")))]
+#[derive(Debug)]
+pub struct PdfOriginalJpeg {
+    pub bytes: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+    pub components: u32,
+}
+
 use std::convert::TryInto;
 use std::marker::PhantomData;
 use std::ops::{Range, RangeInclusive};
@@ -276,6 +285,68 @@ impl<'a> PdfPageImageObject<'a> {
         Ok(PdfBitmap::from_pdfium(unsafe {
             self.bindings().FPDFImageObj_GetBitmap(self.object_handle())
         }))
+    }
+
+    /// Copies an eligible original JPEG without creating a bitmap. The query
+    /// checks the encoded byte limit before loading any stream, and dimensions
+    /// before allocating the Rust buffer. Native reads go directly into this
+    /// buffer. The caller must validate JPEG headers against the
+    /// returned dimensions/components before decoding or forwarding the bytes.
+    /// Returns `None` for unsupported images, limits, allocation/read failure,
+    /// or a dynamically loaded library without the extension.
+    #[cfg(all(feature = "pdfium_eagle_jpeg", not(target_arch = "wasm32")))]
+    pub fn get_bounded_original_jpeg(
+        &self,
+        max_bytes: usize,
+        max_side: u32,
+        max_pixels: u64,
+    ) -> Option<PdfOriginalJpeg> {
+        let cap = std::os::raw::c_ulong::try_from(max_bytes).ok()?;
+        let (mut width, mut height, mut components) = (0, 0, 0);
+        let size = unsafe {
+            self.bindings().FPDFImageObj_GetBoundedOriginalJpeg(
+                self.object_handle(),
+                cap,
+                std::ptr::null_mut(),
+                0,
+                &mut width,
+                &mut height,
+                &mut components,
+            )
+        };
+        if size == 0
+            || size > cap
+            || width == 0
+            || height == 0
+            || width > max_side
+            || height > max_side
+            || u64::from(width) * u64::from(height) > max_pixels
+        {
+            return None;
+        }
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(size as usize).ok()?;
+        bytes.resize(size as usize, 0);
+        let copied = unsafe {
+            self.bindings().FPDFImageObj_GetBoundedOriginalJpeg(
+                self.object_handle(),
+                cap,
+                bytes.as_mut_ptr().cast(),
+                size,
+                &mut width,
+                &mut height,
+                &mut components,
+            )
+        };
+        if copied != size {
+            return None;
+        }
+        Some(PdfOriginalJpeg {
+            bytes,
+            width,
+            height,
+            components,
+        })
     }
 
     /// Renders an image with an explicit grayscale soft mask at its displayed size.
@@ -1067,6 +1138,44 @@ mod tests {
     use super::*;
     use crate::prelude::*;
     use crate::utils::test::test_bind_to_pdfium;
+
+    #[cfg(all(
+        feature = "pdfium_eagle_jpeg",
+        feature = "image_025",
+        not(target_arch = "wasm32")
+    ))]
+    #[test]
+    #[ignore = "requires Eagle PDFium with the bounded JPEG extension"]
+    fn bounded_original_jpeg_copies_without_transcoding() {
+        use image_025 as image;
+        let pdfium = test_bind_to_pdfium();
+        let document = pdfium.create_new_pdf().unwrap();
+        let image = image::RgbImage::from_pixel(48, 32, image::Rgb([10, 20, 30]));
+        let mut bytes = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new(&mut bytes)
+            .encode_image(&image)
+            .unwrap();
+        let object =
+            PdfPageImageObject::new_from_jpeg_reader(&document, std::io::Cursor::new(&bytes))
+                .unwrap();
+        assert!(object
+            .get_bounded_original_jpeg(bytes.len() - 1, 48, 48 * 32)
+            .is_none());
+        assert!(object
+            .get_bounded_original_jpeg(bytes.len(), 47, 48 * 32)
+            .is_none());
+        assert!(object
+            .get_bounded_original_jpeg(bytes.len(), 48, 48 * 32 - 1)
+            .is_none());
+        let original = object
+            .get_bounded_original_jpeg(bytes.len(), 48, 48 * 32)
+            .unwrap();
+        assert_eq!(original.bytes, bytes);
+        assert_eq!(
+            (original.width, original.height, original.components),
+            (48, 32, 3)
+        );
+    }
 
     #[test]
     fn test_page_image_object_retains_format() -> Result<(), PdfiumError> {

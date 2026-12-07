@@ -110,6 +110,8 @@ pdfium_7763 = []
 pdfium_7543 = []
 pdfium_eagle_catalog = ["pdfium_7543"]
 pdfium_eagle_mask = ["pdfium_7543"]
+# Optional, bounded access to untransformed JPEG streams.
+pdfium_eagle_jpeg = ["pdfium_7543"]
 pdfium_7350 = []
 pdfium_7215 = []
 pdfium_7123 = []
