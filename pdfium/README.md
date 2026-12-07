@@ -54,8 +54,8 @@ Unsupported images, exceeded limits, allocation/read failures and missing
 exports in older dynamic libraries return `None`.
 
 The size query never loads the stream. The wrapper checks dimensions before
-allocating, and copying can temporarily retain two encoded buffers of at most
-`max_bytes` each. No bitmap or decoded pixels are allocated. Returned dimensions
+allocating, then reads directly into the caller-owned encoded buffer of at most
+`max_bytes`. A read failure discards the buffer. No bitmap or decoded pixels are allocated. Returned dimensions
 and component count describe the PDF dictionary; callers must check JPEG
 headers and color/orientation metadata before forwarding the bytes to another
 decoder. The native build tests cover the copy contract, lower byte limits,

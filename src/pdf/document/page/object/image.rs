@@ -289,8 +289,8 @@ impl<'a> PdfPageImageObject<'a> {
 
     /// Copies an eligible original JPEG without creating a bitmap. The query
     /// checks the encoded byte limit before loading any stream, and dimensions
-    /// before allocating the Rust buffer. Native copying may use another buffer
-    /// of the same size. The caller must validate JPEG headers against the
+    /// before allocating the Rust buffer. Native reads go directly into this
+    /// buffer. The caller must validate JPEG headers against the
     /// returned dimensions/components before decoding or forwarding the bytes.
     /// Returns `None` for unsupported images, limits, allocation/read failure,
     /// or a dynamically loaded library without the extension.
